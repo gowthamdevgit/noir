@@ -1,0 +1,785 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 4.1: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------- Global Hardened Helpers ----------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isVerifiedOwner(uid) {
+      return isVerified() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isReqStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptStr(data, field, maxLen) {
+      return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptInt(data, field, minVal, maxVal) {
+      return !(field in data) || data[field] == null || (data[field] is int && data[field] >= minVal && data[field] <= maxVal);
+    }
+
+    function isOptNum(data, field, minVal, maxVal) {
+      return !(field in data) || data[field] == null || (data[field] is number && data[field] >= minVal && data[field] <= maxVal);
+    }
+
+    function isOptBool(data, field) {
+      return !(field in data) || data[field] is bool;
+    }
+
+    function isReqHttpUrl(val, maxLen) {
+      return val is string &&
+        val.size() >= 8 &&
+        val.size() <= maxLen &&
+        val.matches('^https?://.*');
+    }
+
+    function isOptHttpUrl(data, field, maxLen) {
+      return !(field in data) || data[field] == null || data[field] == '' || isReqHttpUrl(data[field], maxLen);
+    }
+
+    function isHexColor(val) {
+      return val is string && val.size() == 7 && val.matches('^#[0-9a-fA-F]{6}$');
+    }
+
+    function isValidMediaType(val) {
+      return val in ['movie', 'series', 'anime', 'sports', 'tv', 'channel'];
+    }
+
+    function isValidAddonType(val) {
+      return val in ['STREMIO', 'NUVIO_REPO', 'M3U', 'SUBTITLE', 'SPORTS', 'CUSTOM'];
+    }
+
+    function userExists(uid) {
+      return exists(/databases/$(database)/documents/users/$(uid));
+    }
+
+    function profileExists(uid, profileId) {
+      return exists(/databases/$(database)/documents/users/$(uid)/profiles/$(profileId));
+    }
+
+    function backupExists(uid, backupId) {
+      return exists(/databases/$(database)/documents/users/$(uid)/backups/$(backupId));
+    }
+
+    // ---------- Entity Validation Blueprints ----------
+    function isValidUserAccount(data, uid) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'authProvider', 'createdAt', 'updatedAt', 'lastLoginAt']) &&
+        data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'photoUrl', 'authProvider',
+          'lastProfileId', 'cloudSyncEnabled', 'migrationVersion',
+          'createdAt', 'updatedAt', 'lastLoginAt'
+        ]) &&
+        data.uid == uid &&
+        isValidId(data.uid) &&
+        isReqStr(data.displayName, 1, 80) &&
+        isReqStr(data.email, 3, 254) &&
+        data.authProvider in ['google.com', 'password'] &&
+        isOptHttpUrl(data, 'photoUrl', 512) &&
+        (!('lastProfileId' in data) || isValidId(data.lastProfileId)) &&
+        isOptBool(data, 'cloudSyncEnabled') &&
+        isOptInt(data, 'migrationVersion', 0, 1000) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        data.lastLoginAt is timestamp;
+    }
+
+    function isValidProfile(data, uid, profileId) {
+      return data.keys().hasAll([
+          'profileId', 'uid', 'name', 'avatarColorHex', 'avatarGlyph',
+          'isKids', 'isDefault', 'preferredAudioLanguage', 'preferredSubtitleLanguage',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'profileId', 'uid', 'name', 'avatarColorHex', 'avatarGlyph',
+          'isKids', 'isDefault', 'pinHash', 'preferredAudioLanguage',
+          'secondaryAudioLanguage', 'preferredSubtitleLanguage', 'secondarySubtitleLanguage',
+          'playbackSpeed', 'aspectRatioMode', 'autoNextEpisode', 'skipIntro',
+          'favoriteGenres', 'createdAt', 'updatedAt'
+        ]) &&
+        data.uid == uid &&
+        data.profileId == profileId &&
+        isValidId(data.profileId) &&
+        isReqStr(data.name, 1, 40) &&
+        isHexColor(data.avatarColorHex) &&
+        isReqStr(data.avatarGlyph, 1, 4) &&
+        data.isKids is bool &&
+        data.isDefault is bool &&
+        isOptStr(data, 'pinHash', 128) &&
+        isReqStr(data.preferredAudioLanguage, 2, 12) &&
+        isOptStr(data, 'secondaryAudioLanguage', 12) &&
+        isReqStr(data.preferredSubtitleLanguage, 2, 12) &&
+        isOptStr(data, 'secondarySubtitleLanguage', 12) &&
+        isOptNum(data, 'playbackSpeed', 0.25, 3.0) &&
+        (!('aspectRatioMode' in data) || data.aspectRatioMode in ['Fit', 'Fill', 'Zoom']) &&
+        isOptBool(data, 'autoNextEpisode') &&
+        isOptBool(data, 'skipIntro') &&
+        (!('favoriteGenres' in data) || (
+          data.favoriteGenres is list &&
+          data.favoriteGenres.size() <= 12 &&
+          (data.favoriteGenres.size() == 0 || data.favoriteGenres[0] is string)
+        )) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidContinueWatching(data, uid, profileId, contentId) {
+      return data.keys().hasAll([
+          'contentId', 'uid', 'profileId', 'mediaId', 'title', 'mediaType',
+          'playbackPositionMs', 'durationMs', 'progressPercentage', 'isCompleted',
+          'deviceId', 'playbackSessionId', 'lastWatchedAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'contentId', 'uid', 'profileId', 'mediaId', 'tmdbId', 'imdbId',
+          'title', 'posterUrl', 'backdropUrl', 'mediaType', 'seasonNumber',
+          'episodeNumber', 'episodeTitle', 'playbackPositionMs', 'durationMs',
+          'progressPercentage', 'isCompleted', 'deviceId', 'playbackSessionId',
+          'lastWatchedAt', 'updatedAt'
+        ]) &&
+        data.uid == uid &&
+        data.profileId == profileId &&
+        data.contentId == contentId &&
+        isValidId(data.contentId) &&
+        isReqStr(data.mediaId, 1, 128) &&
+        isOptStr(data, 'tmdbId', 32) &&
+        isOptStr(data, 'imdbId', 32) &&
+        isReqStr(data.title, 1, 200) &&
+        isOptHttpUrl(data, 'posterUrl', 600) &&
+        isOptHttpUrl(data, 'backdropUrl', 600) &&
+        isValidMediaType(data.mediaType) &&
+        isOptInt(data, 'seasonNumber', 0, 500) &&
+        isOptInt(data, 'episodeNumber', 0, 5000) &&
+        isOptStr(data, 'episodeTitle', 200) &&
+        data.playbackPositionMs is int && data.playbackPositionMs >= 0 && data.playbackPositionMs <= 86400000 &&
+        data.durationMs is int && data.durationMs >= 1 && data.durationMs <= 86400000 &&
+        data.progressPercentage is number && data.progressPercentage >= 0 && data.progressPercentage <= 100 &&
+        data.isCompleted is bool &&
+        isValidId(data.deviceId) &&
+        isValidId(data.playbackSessionId) &&
+        data.lastWatchedAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMediaListItem(data, uid, profileId, contentId) {
+      return data.keys().hasAll([
+          'contentId', 'uid', 'profileId', 'mediaId', 'title', 'mediaType', 'addedAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'contentId', 'uid', 'profileId', 'mediaId', 'title', 'mediaType',
+          'posterUrl', 'backdropUrl', 'year', 'imdbId', 'tmdbId', 'sourceName',
+          'isCompleted', 'addedAt', 'updatedAt'
+        ]) &&
+        data.uid == uid &&
+        data.profileId == profileId &&
+        data.contentId == contentId &&
+        isValidId(data.contentId) &&
+        isReqStr(data.mediaId, 1, 128) &&
+        isReqStr(data.title, 1, 200) &&
+        isValidMediaType(data.mediaType) &&
+        isOptHttpUrl(data, 'posterUrl', 600) &&
+        isOptHttpUrl(data, 'backdropUrl', 600) &&
+        isOptInt(data, 'year', 1880, 2100) &&
+        isOptStr(data, 'imdbId', 32) &&
+        isOptStr(data, 'tmdbId', 32) &&
+        isOptStr(data, 'sourceName', 120) &&
+        isOptBool(data, 'isCompleted') &&
+        data.addedAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSearchHistory(data, uid, profileId, searchId) {
+      return data.keys().hasAll(['searchId', 'uid', 'profileId', 'query', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['searchId', 'uid', 'profileId', 'query', 'createdAt', 'updatedAt']) &&
+        data.uid == uid &&
+        data.profileId == profileId &&
+        data.searchId == searchId &&
+        isValidId(data.searchId) &&
+        isReqStr(data.query, 1, 160) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Strictly excludes streamUrl / signedUrl / headers / token fields
+    function isValidAudioMapping(data, uid, profileId, mappingId) {
+      return data.keys().hasAll([
+          'mappingId', 'uid', 'profileId', 'contentId',
+          'source1ProviderId', 'source2ProviderId',
+          'audioOffsetMs', 'manualDelayMs', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'mappingId', 'uid', 'profileId', 'contentId', 'seasonNumber', 'episodeNumber',
+          'source1ProviderId', 'source2ProviderId', 'selectedAudioLanguage',
+          'selectedSubtitleLanguage', 'audioOffsetMs', 'manualDelayMs',
+          'sourceEdition', 'anchors', 'createdAt', 'updatedAt'
+        ]) &&
+        data.uid == uid &&
+        data.profileId == profileId &&
+        data.mappingId == mappingId &&
+        isValidId(data.mappingId) &&
+        isReqStr(data.contentId, 1, 128) &&
+        isOptInt(data, 'seasonNumber', 0, 500) &&
+        isOptInt(data, 'episodeNumber', 0, 5000) &&
+        isReqStr(data.source1ProviderId, 1, 128) &&
+        isReqStr(data.source2ProviderId, 1, 128) &&
+        isOptStr(data, 'selectedAudioLanguage', 16) &&
+        isOptStr(data, 'selectedSubtitleLanguage', 16) &&
+        data.audioOffsetMs is int && data.audioOffsetMs >= -600000 && data.audioOffsetMs <= 600000 &&
+        data.manualDelayMs is int && data.manualDelayMs >= -600000 && data.manualDelayMs <= 600000 &&
+        isOptStr(data, 'sourceEdition', 120) &&
+        (!('anchors' in data) || (
+          data.anchors is list &&
+          data.anchors.size() <= 25 &&
+          (data.anchors.size() == 0 || data.anchors[0] is map)
+        )) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidProfilePreferences(data, uid, profileId) {
+      return data.keys().hasAll(['uid', 'profileId', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'uid', 'profileId', 'preferredAudioLanguage', 'secondaryAudioLanguage',
+          'preferredSubtitleLanguage', 'secondarySubtitleLanguage',
+          'preferredResolution', 'allow4k', 'aspectRatioMode', 'themeMode',
+          'accentColorHex', 'autoNextEpisode', 'skipWatchedEpisodes',
+          'skipSilenceEnabled', 'autoStreamSelection', 'seekDurationSeconds',
+          'preferredProviderId', 'subtitleFontSizeSp', 'subtitleColorHex',
+          'subtitleBgOpacity', 'posterCornersRounded', 'blurUnwatchedEpisodeThumbnails',
+          'reducedMotionEnabled', 'syncCategories', 'favoriteGenres',
+          'notificationsEnabled', 'updatedAt'
+        ]) &&
+        data.uid == uid &&
+        data.profileId == profileId &&
+        isOptStr(data, 'preferredAudioLanguage', 12) &&
+        isOptStr(data, 'secondaryAudioLanguage', 12) &&
+        isOptStr(data, 'preferredSubtitleLanguage', 12) &&
+        isOptStr(data, 'secondarySubtitleLanguage', 12) &&
+        isOptStr(data, 'preferredResolution', 24) &&
+        isOptBool(data, 'allow4k') &&
+        (!('aspectRatioMode' in data) || data.aspectRatioMode in ['Fit', 'Fill', 'Zoom']) &&
+        isOptStr(data, 'themeMode', 40) &&
+        (!('accentColorHex' in data) || isHexColor(data.accentColorHex)) &&
+        isOptBool(data, 'autoNextEpisode') &&
+        isOptBool(data, 'skipWatchedEpisodes') &&
+        isOptBool(data, 'skipSilenceEnabled') &&
+        isOptBool(data, 'autoStreamSelection') &&
+        isOptInt(data, 'seekDurationSeconds', 5, 60) &&
+        isOptStr(data, 'preferredProviderId', 128) &&
+        isOptInt(data, 'subtitleFontSizeSp', 12, 48) &&
+        (!('subtitleColorHex' in data) || isHexColor(data.subtitleColorHex)) &&
+        isOptNum(data, 'subtitleBgOpacity', 0, 1) &&
+        isOptBool(data, 'posterCornersRounded') &&
+        isOptBool(data, 'blurUnwatchedEpisodeThumbnails') &&
+        isOptBool(data, 'reducedMotionEnabled') &&
+        (!('syncCategories' in data) || data.syncCategories is map) &&
+        (!('favoriteGenres' in data) || (
+          data.favoriteGenres is list &&
+          data.favoriteGenres.size() <= 20 &&
+          (data.favoriteGenres.size() == 0 || data.favoriteGenres[0] is string)
+        )) &&
+        isOptBool(data, 'notificationsEnabled') &&
+        data.updatedAt is timestamp;
+    }
+
+    // Strictly excludes credentials, apiKey, accessToken, secret, headers
+    function isValidCloudAddon(data, uid, addonId) {
+      return data.keys().hasAll([
+          'id', 'uid', 'name', 'type', 'manifestUrl', 'enabled', 'priority',
+          'isDefault', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'uid', 'name', 'type', 'manifestUrl', 'enabled', 'priority',
+          'category', 'version', 'description', 'logoUrl', 'isDefault',
+          'status', 'lastResponseTimeMs', 'lastSuccessEpochMs',
+          'requiresExecutablePermission', 'userApprovedExecution',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.uid == uid &&
+        data.id == addonId &&
+        isValidId(data.id) &&
+        isReqStr(data.name, 1, 120) &&
+        isValidAddonType(data.type) &&
+        isReqHttpUrl(data.manifestUrl, 600) &&
+        data.enabled is bool &&
+        data.priority is int && data.priority >= 0 && data.priority <= 100000 &&
+        isOptStr(data, 'category', 60) &&
+        isOptStr(data, 'version', 32) &&
+        isOptStr(data, 'description', 400) &&
+        isOptHttpUrl(data, 'logoUrl', 512) &&
+        data.isDefault is bool &&
+        isOptStr(data, 'status', 40) &&
+        isOptInt(data, 'lastResponseTimeMs', 0, 120000) &&
+        isOptInt(data, 'lastSuccessEpochMs', 0, 4102444800000) &&
+        isOptBool(data, 'requiresExecutablePermission') &&
+        isOptBool(data, 'userApprovedExecution') &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDevice(data, uid, deviceId) {
+      return data.keys().hasAll([
+          'deviceId', 'uid', 'name', 'platform', 'lastActiveAt', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'deviceId', 'uid', 'name', 'platform', 'userAgent', 'appVersion',
+          'revoked', 'lastActiveAt', 'createdAt', 'updatedAt'
+        ]) &&
+        data.uid == uid &&
+        data.deviceId == deviceId &&
+        isValidId(data.deviceId) &&
+        isReqStr(data.name, 1, 100) &&
+        data.platform in ['web', 'android', 'android_tv', 'ios', 'desktop'] &&
+        isOptStr(data, 'userAgent', 250) &&
+        isOptStr(data, 'appVersion', 32) &&
+        isOptBool(data, 'revoked') &&
+        data.lastActiveAt is timestamp &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBackup(data, uid, backupId) {
+      return data.keys().hasAll([
+          'backupId', 'uid', 'label', 'schemaVersion', 'categories',
+          'chunkCount', 'totalItems', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'backupId', 'uid', 'label', 'schemaVersion', 'categories',
+          'chunkCount', 'totalItems', 'deviceId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.uid == uid &&
+        data.backupId == backupId &&
+        isValidId(data.backupId) &&
+        isReqStr(data.label, 1, 100) &&
+        data.schemaVersion is int && data.schemaVersion >= 1 && data.schemaVersion <= 100 &&
+        data.categories is list && data.categories.size() >= 1 && data.categories.size() <= 12 &&
+        data.categories[0] is string &&
+        data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 200 &&
+        data.totalItems is int && data.totalItems >= 0 && data.totalItems <= 10000 &&
+        (!('deviceId' in data) || isValidId(data.deviceId)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBackupChunk(data, uid, backupId, chunkId) {
+      return data.keys().hasAll(['chunkId', 'uid', 'backupId', 'category', 'index', 'items', 'createdAt']) &&
+        data.keys().hasOnly(['chunkId', 'uid', 'backupId', 'category', 'index', 'items', 'createdAt']) &&
+        data.uid == uid &&
+        data.backupId == backupId &&
+        data.chunkId == chunkId &&
+        isValidId(data.chunkId) &&
+        isReqStr(data.category, 1, 48) &&
+        data.index is int && data.index >= 0 && data.index <= 200 &&
+        data.items is list && data.items.size() <= 50 &&
+        (data.items.size() == 0 || data.items[0] is map) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidPublicAddon(data, addonId) {
+      return data.keys().hasAll(['id', 'name', 'type', 'manifestUrl', 'enabled', 'priority', 'isDefault', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'type', 'manifestUrl', 'enabled', 'priority', 'category', 'version', 'isDefault', 'updatedAt']) &&
+        data.id == addonId &&
+        isValidId(data.id) &&
+        isReqStr(data.name, 1, 120) &&
+        isValidAddonType(data.type) &&
+        isReqHttpUrl(data.manifestUrl, 600) &&
+        data.enabled is bool &&
+        data.priority is int && data.priority >= 0 && data.priority <= 100000 &&
+        isOptStr(data, 'category', 60) &&
+        isOptStr(data, 'version', 32) &&
+        data.isDefault is bool &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAppConfig(data, configId) {
+      return data.keys().hasAll(['configId', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'configId', 'maintenanceEnabled', 'maintenanceMessage',
+          'minimumAppVersion', 'latestAppVersion', 'forceUpdateEnabled',
+          'updateUrl', 'announcementEnabled', 'announcementMessage',
+          'cloudSyncEnabled', 'animeEnabled', 'liveTvEnabled',
+          'sportsEnabled', 'externalAudioEnabled', 'providerTimeoutSeconds',
+          'updatedAt'
+        ]) &&
+        data.configId == configId &&
+        configId in ['general', 'maintenance', 'version'] &&
+        isOptBool(data, 'maintenanceEnabled') &&
+        isOptStr(data, 'maintenanceMessage', 400) &&
+        isOptStr(data, 'minimumAppVersion', 32) &&
+        isOptStr(data, 'latestAppVersion', 32) &&
+        isOptBool(data, 'forceUpdateEnabled') &&
+        isOptHttpUrl(data, 'updateUrl', 512) &&
+        isOptBool(data, 'announcementEnabled') &&
+        isOptStr(data, 'announcementMessage', 400) &&
+        isOptBool(data, 'cloudSyncEnabled') &&
+        isOptBool(data, 'animeEnabled') &&
+        isOptBool(data, 'liveTvEnabled') &&
+        isOptBool(data, 'sportsEnabled') &&
+        isOptBool(data, 'externalAudioEnabled') &&
+        isOptInt(data, 'providerTimeoutSeconds', 5, 60) &&
+        data.updatedAt is timestamp;
+    }
+
+    // ---------- Admin Registry (Server / Console Managed Only) ----------
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && isOwner(adminUid);
+      allow list, create, update, delete: if false;
+    }
+
+    // ---------- Public Read-Only Collections ----------
+    match /publicAddons/{addonId} {
+      allow get: if isValidId(addonId);
+      allow list: if existing().enabled == true || isAdmin();
+      allow create: if isAdmin() && isValidId(addonId) && isValidPublicAddon(incoming(), addonId) && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(addonId) && isValidPublicAddon(incoming(), addonId) && incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'type', 'manifestUrl', 'enabled', 'priority', 'category', 'version', 'isDefault', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(addonId);
+    }
+
+    match /appConfig/{configId} {
+      allow get: if configId in ['general', 'maintenance', 'version'];
+      allow list: if existing().configId in ['general', 'maintenance', 'version'];
+      allow create: if isAdmin() && isValidAppConfig(incoming(), configId) && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidAppConfig(incoming(), configId) && incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'maintenanceEnabled', 'maintenanceMessage', 'minimumAppVersion', 'latestAppVersion',
+          'forceUpdateEnabled', 'updateUrl', 'announcementEnabled', 'announcementMessage',
+          'cloudSyncEnabled', 'animeEnabled', 'liveTvEnabled', 'sportsEnabled',
+          'externalAudioEnabled', 'providerTimeoutSeconds', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // ---------- Private User Data & Nested Subcollections ----------
+    match /users/{uid} {
+      allow get: if isValidId(uid) && isOwner(uid);
+      allow list: if false;
+      allow create: if isVerifiedOwner(uid) && isValidId(uid) && isValidUserAccount(incoming(), uid) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        incoming().lastLoginAt == request.time;
+      allow update: if isValidUserAccount(incoming(), uid) && isVerifiedOwner(uid) && isValidId(uid) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['lastLoginAt', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['lastProfileId', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['cloudSyncEnabled', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['migrationVersion', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'lastLoginAt', 'lastProfileId', 'cloudSyncEnabled', 'migrationVersion', 'updatedAt'])
+        );
+      allow delete: if isVerifiedOwner(uid) && isValidId(uid);
+
+      // Entertainment Profiles
+      match /profiles/{profileId} {
+        allow get: if isValidId(uid) && isValidId(profileId) && isOwner(uid);
+        allow list: if isOwner(uid) && existing().uid == request.auth.uid;
+        allow create: if isVerifiedOwner(uid) && isValidId(uid) && isValidId(profileId) &&
+          isValidProfile(incoming(), uid, profileId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          userExists(uid);
+        allow update: if isValidProfile(incoming(), uid, profileId) && isVerifiedOwner(uid) &&
+          isValidId(uid) && isValidId(profileId) &&
+          incoming().uid == existing().uid &&
+          incoming().profileId == existing().profileId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          userExists(uid) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'avatarColorHex', 'avatarGlyph', 'isKids', 'isDefault', 'pinHash',
+            'preferredAudioLanguage', 'secondaryAudioLanguage',
+            'preferredSubtitleLanguage', 'secondarySubtitleLanguage',
+            'playbackSpeed', 'aspectRatioMode', 'autoNextEpisode', 'skipIntro',
+            'favoriteGenres', 'updatedAt'
+          ]);
+        allow delete: if isVerifiedOwner(uid) && isValidId(uid) && isValidId(profileId);
+
+        // Watch History
+        match /watchHistory/{contentId} {
+          allow get: if isValidId(uid) && isValidId(profileId) && isValidId(contentId) && isOwner(uid);
+          allow list: if isOwner(uid) && existing().uid == request.auth.uid;
+          allow create: if isVerifiedOwner(uid) && isValidId(uid) && isValidId(profileId) && isValidId(contentId) &&
+            isValidMediaListItem(incoming(), uid, profileId, contentId) &&
+            incoming().addedAt == request.time &&
+            incoming().updatedAt == request.time &&
+            profileExists(uid, profileId);
+          allow update: if isValidMediaListItem(incoming(), uid, profileId, contentId) && isVerifiedOwner(uid) &&
+            isValidId(uid) && isValidId(profileId) && isValidId(contentId) &&
+            incoming().uid == existing().uid &&
+            incoming().profileId == existing().profileId &&
+            incoming().contentId == existing().contentId &&
+            incoming().addedAt == existing().addedAt &&
+            incoming().updatedAt == request.time &&
+            profileExists(uid, profileId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'posterUrl', 'backdropUrl', 'year', 'imdbId', 'tmdbId',
+              'sourceName', 'isCompleted', 'updatedAt'
+            ]);
+          allow delete: if isVerifiedOwner(uid) && isValidId(uid) && isValidId(profileId) && isValidId(contentId);
+        }
+
+        // Continue Watching (Playback Sync)
+        match /continueWatching/{contentId} {
+          allow get: if isValidId(uid) && isValidId(profileId) && isValidId(contentId) && isOwner(uid);
+          allow list: if isOwner(uid) && existing().uid == request.auth.uid;
+          allow create: if isVerifiedOwner(uid) && isValidId(uid) && isValidId(profileId) && isValidId(contentId) &&
+            isValidContinueWatching(incoming(), uid, profileId, contentId) &&
+            incoming().lastWatchedAt == request.time &&
+            incoming().updatedAt == request.time &&
+            profileExists(uid, profileId);
+          allow update: if isValidContinueWatching(incoming(), uid, profileId, contentId) && isVerifiedOwner(uid) &&
+            isValidId(uid) && isValidId(profileId) && isValidId(contentId) &&
+            incoming().uid == existing().uid &&
+            incoming().profileId == existing().profileId &&
+            incoming().contentId == existing().contentId &&
+            incoming().updatedAt == request.time &&
+            incoming().lastWatchedAt == request.time &&
+            profileExists(uid, profileId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'posterUrl', 'backdropUrl', 'mediaType', 'tmdbId', 'imdbId',
+              'seasonNumber', 'episodeNumber', 'episodeTitle', 'playbackPositionMs',
+              'durationMs', 'progressPercentage', 'isCompleted', 'deviceId',
+              'playbackSessionId', 'lastWatchedAt', 'updatedAt'
+            ]);
+          allow delete: if isVerifiedOwner(uid) && isValidId(uid) && isValidId(profileId) && isValidId(contentId);
+        }
+
+        // Favorites
+        match /favorites/{contentId} {
+          allow get: if isValidId(uid) && isValidId(profileId) && isValidId(contentId) && isOwner(uid);
+          allow list: if isOwner(uid) && existing().uid == request.auth.uid;
+          allow create: if isVerifiedOwner(uid) && isValidId(uid) && isValidId(profileId) && isValidId(contentId) &&
+            isValidMediaListItem(incoming(), uid, profileId, contentId) &&
+            incoming().addedAt == request.time &&
+            incoming().updatedAt == request.time &&
+            profileExists(uid, profileId);
+          allow update: if isValidMediaListItem(incoming(), uid, profileId, contentId) && isVerifiedOwner(uid) &&
+            isValidId(uid) && isValidId(profileId) && isValidId(contentId) &&
+            incoming().uid == existing().uid &&
+            incoming().profileId == existing().profileId &&
+            incoming().contentId == existing().contentId &&
+            incoming().addedAt == existing().addedAt &&
+            incoming().updatedAt == request.time &&
+            profileExists(uid, profileId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'posterUrl', 'backdropUrl', 'year', 'imdbId', 'tmdbId',
+              'sourceName', 'isCompleted', 'updatedAt'
+            ]);
+          allow delete: if isVerifiedOwner(uid) && isValidId(uid) && isValidId(profileId) && isValidId(contentId);
+        }
+
+        // Watchlist
+        match /watchlist/{contentId} {
+          allow get: if isValidId(uid) && isValidId(profileId) && isValidId(contentId) && isOwner(uid);
+          allow list: if isOwner(uid) && existing().uid == request.auth.uid;
+          allow create: if isVerifiedOwner(uid) && isValidId(uid) && isValidId(profileId) && isValidId(contentId) &&
+            isValidMediaListItem(incoming(), uid, profileId, contentId) &&
+            incoming().addedAt == request.time &&
+            incoming().updatedAt == request.time &&
+            profileExists(uid, profileId);
+          allow update: if isValidMediaListItem(incoming(), uid, profileId, contentId) && isVerifiedOwner(uid) &&
+            isValidId(uid) && isValidId(profileId) && isValidId(contentId) &&
+            incoming().uid == existing().uid &&
+            incoming().profileId == existing().profileId &&
+            incoming().contentId == existing().contentId &&
+            incoming().addedAt == existing().addedAt &&
+            incoming().updatedAt == request.time &&
+            profileExists(uid, profileId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'posterUrl', 'backdropUrl', 'year', 'imdbId', 'tmdbId',
+              'sourceName', 'isCompleted', 'updatedAt'
+            ]);
+          allow delete: if isVerifiedOwner(uid) && isValidId(uid) && isValidId(profileId) && isValidId(contentId);
+        }
+
+        // Search History
+        match /searchHistory/{searchId} {
+          allow get: if isValidId(uid) && isValidId(profileId) && isValidId(searchId) && isOwner(uid);
+          allow list: if isOwner(uid) && existing().uid == request.auth.uid;
+          allow create: if isVerifiedOwner(uid) && isValidId(uid) && isValidId(profileId) && isValidId(searchId) &&
+            isValidSearchHistory(incoming(), uid, profileId, searchId) &&
+            incoming().createdAt == request.time &&
+            incoming().updatedAt == request.time &&
+            profileExists(uid, profileId);
+          allow update: if isValidSearchHistory(incoming(), uid, profileId, searchId) && isVerifiedOwner(uid) &&
+            isValidId(uid) && isValidId(profileId) && isValidId(searchId) &&
+            incoming().uid == existing().uid &&
+            incoming().profileId == existing().profileId &&
+            incoming().searchId == existing().searchId &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().updatedAt == request.time &&
+            profileExists(uid, profileId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['query', 'updatedAt']);
+          allow delete: if isVerifiedOwner(uid) && isValidId(uid) && isValidId(profileId) && isValidId(searchId);
+        }
+
+        // Cross-Source Audio Mappings (zero stream URLs allowed)
+        match /audioMappings/{mappingId} {
+          allow get: if isValidId(uid) && isValidId(profileId) && isValidId(mappingId) && isOwner(uid);
+          allow list: if isOwner(uid) && existing().uid == request.auth.uid;
+          allow create: if isVerifiedOwner(uid) && isValidId(uid) && isValidId(profileId) && isValidId(mappingId) &&
+            isValidAudioMapping(incoming(), uid, profileId, mappingId) &&
+            incoming().createdAt == request.time &&
+            incoming().updatedAt == request.time &&
+            profileExists(uid, profileId);
+          allow update: if isValidAudioMapping(incoming(), uid, profileId, mappingId) && isVerifiedOwner(uid) &&
+            isValidId(uid) && isValidId(profileId) && isValidId(mappingId) &&
+            incoming().uid == existing().uid &&
+            incoming().profileId == existing().profileId &&
+            incoming().mappingId == existing().mappingId &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().updatedAt == request.time &&
+            profileExists(uid, profileId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'selectedAudioLanguage', 'selectedSubtitleLanguage',
+              'audioOffsetMs', 'manualDelayMs', 'sourceEdition', 'anchors', 'updatedAt'
+            ]);
+          allow delete: if isVerifiedOwner(uid) && isValidId(uid) && isValidId(profileId) && isValidId(mappingId);
+        }
+
+        // Profile Preferences
+        match /settings/{settingsDocId} {
+          allow get: if settingsDocId == 'preferences' && isValidId(uid) && isValidId(profileId) && isOwner(uid);
+          allow list: if false;
+          allow create: if settingsDocId == 'preferences' && isVerifiedOwner(uid) && isValidId(uid) && isValidId(profileId) &&
+            isValidProfilePreferences(incoming(), uid, profileId) &&
+            incoming().updatedAt == request.time &&
+            profileExists(uid, profileId);
+          allow update: if settingsDocId == 'preferences' && isValidProfilePreferences(incoming(), uid, profileId) &&
+            isVerifiedOwner(uid) && isValidId(uid) && isValidId(profileId) &&
+            incoming().uid == existing().uid &&
+            incoming().profileId == existing().profileId &&
+            incoming().updatedAt == request.time &&
+            profileExists(uid, profileId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'preferredAudioLanguage', 'secondaryAudioLanguage',
+              'preferredSubtitleLanguage', 'secondarySubtitleLanguage',
+              'preferredResolution', 'allow4k', 'aspectRatioMode', 'themeMode',
+              'accentColorHex', 'autoNextEpisode', 'skipWatchedEpisodes',
+              'skipSilenceEnabled', 'autoStreamSelection', 'seekDurationSeconds',
+              'preferredProviderId', 'subtitleFontSizeSp', 'subtitleColorHex',
+              'subtitleBgOpacity', 'posterCornersRounded', 'blurUnwatchedEpisodeThumbnails',
+              'reducedMotionEnabled', 'syncCategories', 'favoriteGenres',
+              'notificationsEnabled', 'updatedAt'
+            ]);
+          allow delete: if settingsDocId == 'preferences' && isVerifiedOwner(uid) && isValidId(uid) && isValidId(profileId);
+        }
+      }
+
+      // Cloud Add-ons
+      match /addons/{addonId} {
+        allow get: if isValidId(uid) && isValidId(addonId) && isOwner(uid);
+        allow list: if isOwner(uid) && existing().uid == request.auth.uid;
+        allow create: if isVerifiedOwner(uid) && isValidId(uid) && isValidId(addonId) &&
+          isValidCloudAddon(incoming(), uid, addonId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          userExists(uid);
+        allow update: if isValidCloudAddon(incoming(), uid, addonId) && isVerifiedOwner(uid) &&
+          isValidId(uid) && isValidId(addonId) &&
+          incoming().uid == existing().uid &&
+          incoming().id == existing().id &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          userExists(uid) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'type', 'manifestUrl', 'enabled', 'priority', 'category',
+            'version', 'description', 'logoUrl', 'isDefault', 'status',
+            'lastResponseTimeMs', 'lastSuccessEpochMs',
+            'requiresExecutablePermission', 'userApprovedExecution', 'updatedAt'
+          ]);
+        allow delete: if isVerifiedOwner(uid) && isValidId(uid) && isValidId(addonId);
+      }
+
+      // Connected Devices
+      match /devices/{deviceId} {
+        allow get: if isValidId(uid) && isValidId(deviceId) && isOwner(uid);
+        allow list: if isOwner(uid) && existing().uid == request.auth.uid;
+        allow create: if isVerifiedOwner(uid) && isValidId(uid) && isValidId(deviceId) &&
+          isValidDevice(incoming(), uid, deviceId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          incoming().lastActiveAt == request.time &&
+          userExists(uid);
+        allow update: if isValidDevice(incoming(), uid, deviceId) && isVerifiedOwner(uid) &&
+          isValidId(uid) && isValidId(deviceId) &&
+          incoming().uid == existing().uid &&
+          incoming().deviceId == existing().deviceId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          userExists(uid) &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'userAgent', 'appVersion', 'lastActiveAt', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['revoked', 'updatedAt'])
+          );
+        allow delete: if isVerifiedOwner(uid) && isValidId(uid) && isValidId(deviceId);
+      }
+
+      // Versioned Chunked Backups
+      match /backups/{backupId} {
+        allow get: if isValidId(uid) && isValidId(backupId) && isOwner(uid);
+        allow list: if isOwner(uid) && existing().uid == request.auth.uid;
+        allow create: if isVerifiedOwner(uid) && isValidId(uid) && isValidId(backupId) &&
+          isValidBackup(incoming(), uid, backupId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          userExists(uid);
+        allow update: if isValidBackup(incoming(), uid, backupId) && isVerifiedOwner(uid) &&
+          isValidId(uid) && isValidId(backupId) &&
+          incoming().uid == existing().uid &&
+          incoming().backupId == existing().backupId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          userExists(uid) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['label', 'chunkCount', 'totalItems', 'updatedAt']);
+        allow delete: if isVerifiedOwner(uid) && isValidId(uid) && isValidId(backupId);
+
+        match /chunks/{chunkId} {
+          allow get: if isValidId(uid) && isValidId(backupId) && isValidId(chunkId) && isOwner(uid);
+          allow list: if isOwner(uid) && existing().uid == request.auth.uid;
+          allow create: if isVerifiedOwner(uid) && isValidId(uid) && isValidId(backupId) && isValidId(chunkId) &&
+            isValidBackupChunk(incoming(), uid, backupId, chunkId) &&
+            incoming().createdAt == request.time &&
+            backupExists(uid, backupId);
+          allow update: if false;
+          allow delete: if isVerifiedOwner(uid) && isValidId(uid) && isValidId(backupId) && isValidId(chunkId);
+        }
+      }
+    }
+  }
+}

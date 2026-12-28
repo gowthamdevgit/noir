@@ -1,0 +1,6 @@
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
+-keep class com.company.noir.data.model.** { *; }
+-keep class kotlinx.serialization.** { *; }
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-keepclassmembers class * extends com.google.firebase.firestore.DocumentSnapshot { *; }

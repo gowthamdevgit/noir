@@ -1,0 +1,5 @@
+{
+  "name": "Noir",
+  "description": "Tamil-first AMOLED streaming & media discovery web app supporting Stremio add-ons, AniList, TMDB, M3U Live TV, and adaptive video playback.",
+  "requestFramePermissions": []
+}

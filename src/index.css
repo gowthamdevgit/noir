@@ -1,0 +1,123 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --color-noir-bg: #000000;
+  --color-noir-secondary: #0b0b0d;
+  --color-noir-card: #131316;
+  --color-noir-elevated: #1a1a1f;
+  --color-noir-border: #26262b;
+  --color-noir-text: #ffffff;
+  --color-noir-text-secondary: #a1a1aa;
+  --color-noir-text-muted: #71717a;
+  --color-noir-accent: #ff334b;
+  --color-noir-success: #22c55e;
+  --color-noir-warning: #f59e0b;
+  --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+:root {
+  --vanta-accent: #ff334b;
+  --vanta-accent-soft: rgba(255, 51, 75, 0.16);
+}
+
+html,
+body,
+#root {
+  background-color: #000000;
+  color: #ffffff;
+  min-height: 100%;
+  font-family: var(--font-sans);
+  overflow-x: clip;
+}
+
+h1, h2, h3, h4, .font-display {
+  font-family: var(--font-display);
+}
+
+/* Custom sleek dark scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #000000;
+}
+::-webkit-scrollbar-thumb {
+  background: #26262b;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #3a3a42;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@keyframes noirShimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.noir-wordmark-shimmer {
+  background: linear-gradient(
+    110deg,
+    #ffffff 0%,
+    #ffffff 38%,
+    var(--vanta-accent) 50%,
+    #ffffff 62%,
+    #ffffff 100%
+  );
+  background-size: 250% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: noirShimmer 3.6s linear infinite;
+}
+
+@keyframes noirSkeleton {
+  0% {
+    background-position: -400px 0;
+  }
+  100% {
+    background-position: 400px 0;
+  }
+}
+
+.noir-skeleton {
+  background: linear-gradient(90deg, #101014 25%, #1f1f27 50%, #101014 75%);
+  background-size: 800px 100%;
+  animation: noirSkeleton 1.35s linear infinite;
+}
+
+@keyframes noirDotPulse {
+  0%, 100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.noir-dot-pulse {
+  animation: noirDotPulse 1.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .noir-wordmark-shimmer,
+  .noir-skeleton,
+  .noir-dot-pulse {
+    animation: none;
+  }
+}

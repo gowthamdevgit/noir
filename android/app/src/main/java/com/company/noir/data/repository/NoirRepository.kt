@@ -1,0 +1,461 @@
+package com.company.noir.data.repository
+
+import android.content.Context
+import com.company.noir.core.AudioSyncConfig
+import com.company.noir.core.BuiltinExtensions
+import com.company.noir.core.Ranking
+import com.company.noir.core.SyncAnchorPoint
+import com.company.noir.data.local.AudioSyncConfigEntity
+import com.company.noir.data.local.ExtensionEntity
+import com.company.noir.data.local.LibraryItemEntity
+import com.company.noir.data.local.LiveChannelEntity
+import com.company.noir.data.local.LivePlaylistEntity
+import com.company.noir.data.local.NoirDatabase
+import com.company.noir.data.local.NoirPreferencesDataStore
+import com.company.noir.data.local.SearchHistoryEntity
+import com.company.noir.data.local.WatchProgressEntity
+import com.company.noir.data.model.AppSettings
+import com.company.noir.data.model.ExtensionConfigBackup
+import com.company.noir.data.model.ExtensionInstallPreview
+import com.company.noir.data.model.ExtensionItem
+import com.company.noir.data.model.ExtensionKind
+import com.company.noir.data.model.LiveTvChannel
+import com.company.noir.data.model.LiveTvPlaylist
+import com.company.noir.data.model.MediaItem
+import com.company.noir.data.model.MediaType
+import com.company.noir.data.model.PersonalServerConfig
+import com.company.noir.data.model.ProviderFetchStatus
+import com.company.noir.data.model.StreamSource
+import com.company.noir.data.model.SubtitleTrackInfo
+import com.company.noir.data.model.UserProfile
+import com.company.noir.data.model.WatchProgress
+import com.company.noir.data.remote.ApiClients
+import com.company.noir.data.remote.firebase.AuthManager
+import com.company.noir.data.remote.firebase.CloudSyncService
+import com.company.noir.data.remote.firebase.RemoteConfigManager
+import com.company.noir.data.remote.firebase.SyncHelpers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+class NoirRepository(
+    context: Context,
+    val db: NoirDatabase = NoirDatabase.getInstance(context),
+    val prefs: NoirPreferencesDataStore = NoirPreferencesDataStore(context),
+    val api: ApiClients = ApiClients(),
+    val auth: AuthManager = AuthManager(context),
+    val cloudSync: CloudSyncService = CloudSyncService(context),
+    val remoteConfig: RemoteConfigManager = RemoteConfigManager(context)
+) {
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    val settingsFlow: Flow<AppSettings> = prefs.settingsFlow
+    val activeProfileIdFlow: Flow<String> = prefs.activeProfileIdFlow
+    val profilesFlow: Flow<List<UserProfile>> = prefs.profilesFlow
+    val personalServersFlow: Flow<List<PersonalServerConfig>> = prefs.personalServersFlow
+    val lastCloudSyncFlow: Flow<Long> = prefs.lastCloudSyncFlow
+
+    val extensionsFlow: Flow<List<ExtensionItem>> = db.extensionDao().observeAll().map { rows ->
+        rows.mapNotNull { row ->
+            runCatching { json.decodeFromString<ExtensionItem>(row.payloadJson) }.getOrNull()
+        }
+    }
+
+    val liveChannelsFlow: Flow<List<LiveTvChannel>> = db.liveTvDao().observeChannels().map { rows ->
+        rows.mapNotNull { row ->
+            runCatching {
+                json.decodeFromString<LiveTvChannel>(row.payloadJson).copy(isFavorite = row.isFavorite)
+            }.getOrNull()
+        }
+    }
+
+    val livePlaylistsFlow: Flow<List<LiveTvPlaylist>> = db.liveTvDao().observePlaylists().map { rows ->
+        rows.map {
+            LiveTvPlaylist(
+                id = it.id,
+                name = it.name,
+                url = it.url,
+                epgUrl = it.epgUrl,
+                channelCount = it.channelCount,
+                lastUpdatedEpochMs = it.lastUpdatedEpochMs,
+                isBuiltIn = it.isBuiltIn,
+                enabled = it.enabled
+            )
+        }
+    }
+
+    fun observeLibraryBucket(profileId: String, bucket: String): Flow<List<MediaItem>> {
+        return db.libraryDao().observeBucket(profileId, bucket).map { rows ->
+            rows.mapNotNull { row ->
+                runCatching { json.decodeFromString<MediaItem>(row.payloadJson) }.getOrNull()
+            }
+        }
+    }
+
+    fun observeContinueWatching(profileId: String): Flow<List<WatchProgress>> {
+        return db.watchProgressDao().observeContinueWatching(profileId).map { rows ->
+            rows.map { it.toModel() }
+        }
+    }
+
+    fun observeWatchHistory(profileId: String): Flow<List<WatchProgress>> {
+        return db.watchProgressDao().observeAll(profileId).map { rows ->
+            rows.map { it.toModel() }
+        }
+    }
+
+    fun observeSearchHistory(profileId: String): Flow<List<String>> {
+        return db.searchHistoryDao().observeRecent(profileId).map { rows ->
+            rows.map { it.query }
+        }
+    }
+
+    suspend fun ensureBuiltinExtensionsSeeded() {
+        val current = db.extensionDao().getAll().mapNotNull {
+            runCatching { json.decodeFromString<ExtensionItem>(it.payloadJson) }.getOrNull()
+        }
+        val merged = BuiltinExtensions.mergeWithBuiltinExtensions(current)
+        if (merged.size != current.size || current.isEmpty()) {
+            db.extensionDao().upsertAll(merged.map { it.toEntity() })
+        }
+
+        val playlists = db.liveTvDao().getPlaylists()
+        if (playlists.isEmpty()) {
+            BuiltinExtensions.BUILTIN_M3U_PLAYLISTS.forEach { p ->
+                db.liveTvDao().upsertPlaylist(
+                    LivePlaylistEntity(
+                        id = p.id,
+                        name = p.name,
+                        url = p.url,
+                        isBuiltIn = true,
+                        enabled = true
+                    )
+                )
+            }
+        }
+    }
+
+    suspend fun upsertExtension(ext: ExtensionItem) {
+        db.extensionDao().upsert(ext.toEntity())
+        val uid = auth.currentUser?.uid
+        val settings = prefs.settingsFlow.first()
+        if (uid != null && settings.cloudSyncEnabled && settings.syncAddons) {
+            runCatching { cloudSync.pushExtension(uid, ext) }
+        }
+    }
+
+    suspend fun toggleExtension(ext: ExtensionItem, enabled: Boolean) {
+        upsertExtension(ext.copy(enabled = enabled))
+    }
+
+    suspend fun deleteExtension(extId: String) {
+        db.extensionDao().deleteById(extId)
+        val uid = auth.currentUser?.uid
+        val settings = prefs.settingsFlow.first()
+        if (uid != null && settings.cloudSyncEnabled && settings.syncAddons) {
+            runCatching { cloudSync.deleteExtension(uid, extId) }
+        }
+    }
+
+    suspend fun inspectExtension(url: String): ExtensionInstallPreview {
+        val allowLan = prefs.settingsFlow.first().allowLanHosts
+        return api.inspectExtensionUrl(url, allowLan = allowLan)
+    }
+
+    suspend fun exportExtensionsBackup(): ExtensionConfigBackup {
+        val all = db.extensionDao().getAll().mapNotNull {
+            runCatching { json.decodeFromString<ExtensionItem>(it.payloadJson) }.getOrNull()
+        }
+        return ExtensionConfigBackup(
+            schemaVersion = 1,
+            exportedAtEpochMs = System.currentTimeMillis(),
+            stremioUrls = all.filter { it.kind == ExtensionKind.STREMIO }.map { it.manifestUrl },
+            nuvioRepoUrls = all.filter { it.kind == ExtensionKind.NUVIO }.map { it.manifestUrl },
+            m3uUrls = all.filter { it.kind == ExtensionKind.M3U }.map { it.manifestUrl }
+        )
+    }
+
+    suspend fun toggleLibraryBucket(profileId: String, bucket: String, item: MediaItem, add: Boolean) {
+        val key = "$profileId:$bucket:${item.id}"
+        val uid = auth.currentUser?.uid
+        val settings = prefs.settingsFlow.first()
+        if (add) {
+            db.libraryDao().upsert(
+                LibraryItemEntity(
+                    compositeKey = key,
+                    profileId = profileId,
+                    bucket = bucket,
+                    mediaId = item.id,
+                    title = item.title,
+                    type = item.type.name,
+                    year = item.year,
+                    posterUrl = item.posterUrl,
+                    backdropUrl = item.backdropUrl,
+                    rating = item.primaryRating,
+                    isTamilNative = item.isTamilNative,
+                    updatedAtEpochMs = System.currentTimeMillis(),
+                    payloadJson = json.encodeToString(item)
+                )
+            )
+            val syncAllowed = (bucket == "favorites" && settings.syncFavorites) ||
+                (bucket == "watchlist" && settings.syncWatchlist)
+            if (uid != null && settings.cloudSyncEnabled && syncAllowed) {
+                runCatching { cloudSync.pushLibraryItem(uid, profileId, bucket, item) }
+            }
+        } else {
+            db.libraryDao().deleteByKey(key)
+            if (uid != null && settings.cloudSyncEnabled) {
+                runCatching { cloudSync.deleteLibraryItem(uid, profileId, bucket, item.id) }
+            }
+        }
+    }
+
+    suspend fun saveWatchProgress(profileId: String, progress: WatchProgress, pushCloud: Boolean) {
+        val deviceId = prefs.getOrCreateDeviceId()
+        val completed = progress.completed || SyncHelpers.isCompleted(progress.positionMs, progress.durationMs)
+        val normalized = progress.copy(
+            percentage = SyncHelpers.computeProgressPercentage(progress.positionMs, progress.durationMs),
+            completed = completed,
+            lastWatchedEpochMs = System.currentTimeMillis(),
+            updatedByDeviceId = deviceId
+        )
+        db.watchProgressDao().upsert(normalized.toEntity(profileId))
+        if (pushCloud) {
+            val uid = auth.currentUser?.uid
+            val settings = prefs.settingsFlow.first()
+            if (uid != null && settings.cloudSyncEnabled && (settings.syncContinueWatching || settings.syncWatchHistory)) {
+                runCatching { cloudSync.pushWatchProgress(uid, profileId, normalized) }
+            }
+        }
+    }
+
+    suspend fun removeContinueWatching(profileId: String, mediaId: String) {
+        db.watchProgressDao().deleteByKey("$profileId:$mediaId")
+        val uid = auth.currentUser?.uid
+        if (uid != null) {
+            runCatching { cloudSync.deleteLibraryItem(uid, profileId, "continueWatching", mediaId) }
+        }
+    }
+
+    suspend fun addSearchQuery(profileId: String, query: String) {
+        val clean = query.trim()
+        if (clean.isEmpty()) return
+        db.searchHistoryDao().upsert(
+            SearchHistoryEntity(
+                compositeKey = "$profileId:${clean.lowercase()}",
+                profileId = profileId,
+                query = clean,
+                timestampEpochMs = System.currentTimeMillis()
+            )
+        )
+        val uid = auth.currentUser?.uid
+        val settings = prefs.settingsFlow.first()
+        if (uid != null && settings.cloudSyncEnabled && settings.syncSearchHistory) {
+            runCatching { cloudSync.pushSearchQuery(uid, profileId, clean) }
+        }
+    }
+
+    suspend fun clearSearchHistory(profileId: String) {
+        db.searchHistoryDao().clearForProfile(profileId)
+    }
+
+    suspend fun saveAudioSyncConfig(profileId: String, config: AudioSyncConfig) {
+        db.audioSyncDao().upsert(
+            AudioSyncConfigEntity(
+                compositeKey = "$profileId:${config.mediaId}",
+                profileId = profileId,
+                mediaId = config.mediaId,
+                audioOffsetMs = config.audioOffsetMs,
+                playbackSpeedRatio = config.playbackSpeedRatio,
+                languageLabel = config.languageLabel,
+                anchorsJson = json.encodeToString(config.anchors),
+                updatedAtEpochMs = System.currentTimeMillis()
+            )
+        )
+        val uid = auth.currentUser?.uid
+        val settings = prefs.settingsFlow.first()
+        if (uid != null && settings.cloudSyncEnabled && settings.syncAudioMappings) {
+            runCatching { cloudSync.pushAudioMapping(uid, profileId, config) }
+        }
+    }
+
+    suspend fun getAudioSyncConfig(profileId: String, mediaId: String): AudioSyncConfig? {
+        val entity = db.audioSyncDao().getConfig("$profileId:$mediaId") ?: return null
+        val anchors = runCatching {
+            json.decodeFromString<List<SyncAnchorPoint>>(entity.anchorsJson)
+        }.getOrDefault(emptyList())
+        return AudioSyncConfig(
+            mediaId = entity.mediaId,
+            audioOffsetMs = entity.audioOffsetMs,
+            playbackSpeedRatio = entity.playbackSpeedRatio,
+            languageLabel = entity.languageLabel,
+            anchors = anchors,
+            updatedAtEpochMs = entity.updatedAtEpochMs
+        )
+    }
+
+    suspend fun fetchStreamsAcrossProviders(
+        media: MediaItem,
+        episodeId: String? = null
+    ): Pair<List<StreamSource>, List<ProviderFetchStatus>> = coroutineScope {
+        val allExts = db.extensionDao().getAll().mapNotNull {
+            runCatching { json.decodeFromString<ExtensionItem>(it.payloadJson) }.getOrNull()
+        }
+        val streamProviders = allExts.filter {
+            it.enabled && it.kind == ExtensionKind.STREMIO && "stream" in it.resources
+        }
+        val targetId = episodeId ?: media.imdbId ?: media.id
+        val stremioType = when (media.type) {
+            MediaType.SERIES, MediaType.ANIME -> "series"
+            MediaType.LIVE -> "tv"
+            else -> "movie"
+        }
+
+        val deferred = streamProviders.map { provider ->
+            async {
+                val start = System.currentTimeMillis()
+                try {
+                    val streams = api.fetchStremioStreams(provider, stremioType, targetId)
+                    val elapsed = System.currentTimeMillis() - start
+                    streams to ProviderFetchStatus(
+                        providerId = provider.id,
+                        providerName = provider.name,
+                        status = if (streams.isNotEmpty()) "ok" else "empty",
+                        streamCount = streams.size,
+                        latencyMs = elapsed
+                    )
+                } catch (e: Exception) {
+                    val elapsed = System.currentTimeMillis() - start
+                    emptyList<StreamSource>() to ProviderFetchStatus(
+                        providerId = provider.id,
+                        providerName = provider.name,
+                        status = "error",
+                        latencyMs = elapsed,
+                        message = e.message?.take(80) ?: "Failed"
+                    )
+                }
+            }
+        }
+        val results = deferred.awaitAll()
+        val combined = Ranking.dedupeStreams(results.flatMap { it.first })
+        val statuses = results.map { it.second }
+        combined to statuses
+    }
+
+    suspend fun fetchSubtitlesAcrossProviders(media: MediaItem, episodeId: String? = null): List<SubtitleTrackInfo> =
+        coroutineScope {
+            val allExts = db.extensionDao().getAll().mapNotNull {
+                runCatching { json.decodeFromString<ExtensionItem>(it.payloadJson) }.getOrNull()
+            }
+            val subProviders = allExts.filter {
+                it.enabled && it.kind == ExtensionKind.STREMIO && "subtitles" in it.resources
+            }
+            val targetId = episodeId ?: media.imdbId ?: media.id
+            val stremioType = if (media.type == MediaType.SERIES || media.type == MediaType.ANIME) "series" else "movie"
+            subProviders.map { provider ->
+                async {
+                    runCatching { api.fetchStremioSubtitles(provider, stremioType, targetId) }
+                        .getOrDefault(emptyList())
+                }
+            }.awaitAll().flatten()
+        }
+
+    suspend fun refreshM3uPlaylist(playlist: LiveTvPlaylist): Int {
+        val allowLan = prefs.settingsFlow.first().allowLanHosts
+        val defaultLang = if (playlist.id.contains("tamil", true)) "ta" else null
+        val channels = api.fetchM3uPlaylist(playlist.url, playlist.id, defaultLang, allowLan)
+        db.liveTvDao().deleteChannelsByPlaylist(playlist.id)
+        db.liveTvDao().upsertChannels(
+            channels.map { ch ->
+                LiveChannelEntity(
+                    id = ch.id,
+                    name = ch.name,
+                    url = ch.url,
+                    groupName = ch.group,
+                    category = ch.category.name,
+                    playlistId = ch.playlistId,
+                    isFavorite = ch.isFavorite,
+                    isTamil = ch.isTamil,
+                    isSports = ch.isSports,
+                    logoUrl = ch.logoUrl,
+                    payloadJson = json.encodeToString(ch)
+                )
+            }
+        )
+        db.liveTvDao().upsertPlaylist(
+            LivePlaylistEntity(
+                id = playlist.id,
+                name = playlist.name,
+                url = playlist.url,
+                epgUrl = playlist.epgUrl,
+                channelCount = channels.size,
+                lastUpdatedEpochMs = System.currentTimeMillis(),
+                isBuiltIn = playlist.isBuiltIn,
+                enabled = playlist.enabled
+            )
+        )
+        return channels.size
+    }
+
+    suspend fun setChannelFavorite(channelId: String, favorite: Boolean) {
+        db.liveTvDao().setFavorite(channelId, favorite)
+    }
+
+    private fun ExtensionItem.toEntity(): ExtensionEntity = ExtensionEntity(
+        id = id,
+        name = name,
+        kind = kind.name,
+        manifestUrl = manifestUrl,
+        enabled = enabled,
+        isBuiltIn = isBuiltIn,
+        priority = priority,
+        lastCheckedEpochMs = lastCheckedEpochMs,
+        payloadJson = json.encodeToString(this)
+    )
+
+    private fun WatchProgress.toEntity(profileId: String): WatchProgressEntity = WatchProgressEntity(
+        compositeKey = "$profileId:$mediaId",
+        profileId = profileId,
+        mediaId = mediaId,
+        title = title,
+        type = type.name,
+        posterUrl = posterUrl,
+        backdropUrl = backdropUrl,
+        season = season,
+        episode = episode,
+        episodeTitle = episodeTitle,
+        positionMs = positionMs,
+        durationMs = durationMs,
+        percentage = percentage,
+        completed = completed,
+        lastWatchedEpochMs = lastWatchedEpochMs,
+        updatedByDeviceId = updatedByDeviceId,
+        preferredAudioOffsetMs = preferredAudioOffsetMs
+    )
+
+    private fun WatchProgressEntity.toModel(): WatchProgress = WatchProgress(
+        mediaId = mediaId,
+        title = title,
+        type = runCatching { MediaType.valueOf(type) }.getOrDefault(MediaType.MOVIE),
+        posterUrl = posterUrl,
+        backdropUrl = backdropUrl,
+        season = season,
+        episode = episode,
+        episodeTitle = episodeTitle,
+        positionMs = positionMs,
+        durationMs = durationMs,
+        percentage = percentage,
+        completed = completed,
+        lastWatchedEpochMs = lastWatchedEpochMs,
+        updatedByDeviceId = updatedByDeviceId,
+        preferredAudioOffsetMs = preferredAudioOffsetMs
+    )
+}

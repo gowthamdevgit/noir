@@ -1,0 +1,357 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Authenticated NOIR user account document containing isolated private account metadata.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "photoUrl": { "type": "string", "maxLength": 512 },
+        "authProvider": { "type": "string", "enum": ["google.com", "password"] },
+        "lastProfileId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "cloudSyncEnabled": { "type": "boolean" },
+        "migrationVersion": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "lastLoginAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "authProvider", "createdAt", "updatedAt", "lastLoginAt"]
+    },
+    "UserProfileDoc": {
+      "title": "UserProfileDoc",
+      "description": "Entertainment profile under a user account (adults or kids) with optional PIN hash and language prefs.",
+      "type": "object",
+      "properties": {
+        "profileId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "avatarColorHex": { "type": "string", "minLength": 4, "maxLength": 9, "pattern": "^#[0-9a-fA-F]{6}$" },
+        "avatarGlyph": { "type": "string", "minLength": 1, "maxLength": 4 },
+        "isKids": { "type": "boolean" },
+        "isDefault": { "type": "boolean" },
+        "pinHash": { "type": "string", "maxLength": 128 },
+        "preferredAudioLanguage": { "type": "string", "minLength": 2, "maxLength": 12 },
+        "secondaryAudioLanguage": { "type": "string", "maxLength": 12 },
+        "preferredSubtitleLanguage": { "type": "string", "minLength": 2, "maxLength": 12 },
+        "secondarySubtitleLanguage": { "type": "string", "maxLength": 12 },
+        "playbackSpeed": { "type": "number" },
+        "aspectRatioMode": { "type": "string", "enum": ["Fit", "Fill", "Zoom"] },
+        "autoNextEpisode": { "type": "boolean" },
+        "skipIntro": { "type": "boolean" },
+        "favoriteGenres": { "type": "array", "description": "Up to 12 genre names" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["profileId", "uid", "name", "avatarColorHex", "avatarGlyph", "isKids", "isDefault", "preferredAudioLanguage", "preferredSubtitleLanguage", "createdAt", "updatedAt"]
+    },
+    "ContinueWatchingDoc": {
+      "title": "ContinueWatchingDoc",
+      "description": "Cross-device playback progress entry for a movie or specific episode.",
+      "type": "object",
+      "properties": {
+        "contentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "profileId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "mediaId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "tmdbId": { "type": "string", "maxLength": 32 },
+        "imdbId": { "type": "string", "maxLength": 32 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "posterUrl": { "type": "string", "maxLength": 600 },
+        "backdropUrl": { "type": "string", "maxLength": 600 },
+        "mediaType": { "type": "string", "enum": ["movie", "series", "anime", "sports", "tv", "channel"] },
+        "seasonNumber": { "type": "integer" },
+        "episodeNumber": { "type": "integer" },
+        "episodeTitle": { "type": "string", "maxLength": 200 },
+        "playbackPositionMs": { "type": "integer" },
+        "durationMs": { "type": "integer" },
+        "progressPercentage": { "type": "number" },
+        "isCompleted": { "type": "boolean" },
+        "deviceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "playbackSessionId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "lastWatchedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["contentId", "uid", "profileId", "mediaId", "title", "mediaType", "playbackPositionMs", "durationMs", "progressPercentage", "isCompleted", "deviceId", "playbackSessionId", "lastWatchedAt", "updatedAt"]
+    },
+    "MediaListDoc": {
+      "title": "MediaListDoc",
+      "description": "Watchlist, Favorites, or Watch History media entry.",
+      "type": "object",
+      "properties": {
+        "contentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "profileId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "mediaId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "mediaType": { "type": "string", "enum": ["movie", "series", "anime", "sports", "tv", "channel"] },
+        "posterUrl": { "type": "string", "maxLength": 600 },
+        "backdropUrl": { "type": "string", "maxLength": 600 },
+        "year": { "type": "integer" },
+        "imdbId": { "type": "string", "maxLength": 32 },
+        "tmdbId": { "type": "string", "maxLength": 32 },
+        "sourceName": { "type": "string", "maxLength": 120 },
+        "isCompleted": { "type": "boolean" },
+        "addedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["contentId", "uid", "profileId", "mediaId", "title", "mediaType", "addedAt", "updatedAt"]
+    },
+    "SearchHistoryDoc": {
+      "title": "SearchHistoryDoc",
+      "description": "Recent search query stored per profile.",
+      "type": "object",
+      "properties": {
+        "searchId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "profileId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "query": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["searchId", "uid", "profileId", "query", "createdAt", "updatedAt"]
+    },
+    "AudioMappingDoc": {
+      "title": "AudioMappingDoc",
+      "description": "Cross-source audio synchronization mapping without signed/temporary stream URLs.",
+      "type": "object",
+      "properties": {
+        "mappingId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "profileId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "contentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "seasonNumber": { "type": "integer" },
+        "episodeNumber": { "type": "integer" },
+        "source1ProviderId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "source2ProviderId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "selectedAudioLanguage": { "type": "string", "maxLength": 16 },
+        "selectedSubtitleLanguage": { "type": "string", "maxLength": 16 },
+        "audioOffsetMs": { "type": "integer" },
+        "manualDelayMs": { "type": "integer" },
+        "sourceEdition": { "type": "string", "maxLength": 120 },
+        "anchors": { "type": "array", "description": "Up to 25 timeline anchor maps" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["mappingId", "uid", "profileId", "contentId", "source1ProviderId", "source2ProviderId", "audioOffsetMs", "manualDelayMs", "createdAt", "updatedAt"]
+    },
+    "ProfilePreferencesDoc": {
+      "title": "ProfilePreferencesDoc",
+      "description": "Cloud-synced playback, appearance, and language preferences per profile (no hardware-specific settings).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "profileId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "preferredAudioLanguage": { "type": "string", "maxLength": 12 },
+        "secondaryAudioLanguage": { "type": "string", "maxLength": 12 },
+        "preferredSubtitleLanguage": { "type": "string", "maxLength": 12 },
+        "secondarySubtitleLanguage": { "type": "string", "maxLength": 12 },
+        "preferredResolution": { "type": "string", "maxLength": 24 },
+        "allow4k": { "type": "boolean" },
+        "aspectRatioMode": { "type": "string", "enum": ["Fit", "Fill", "Zoom"] },
+        "themeMode": { "type": "string", "maxLength": 40 },
+        "accentColorHex": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$", "maxLength": 9 },
+        "autoNextEpisode": { "type": "boolean" },
+        "skipWatchedEpisodes": { "type": "boolean" },
+        "skipSilenceEnabled": { "type": "boolean" },
+        "autoStreamSelection": { "type": "boolean" },
+        "seekDurationSeconds": { "type": "integer" },
+        "preferredProviderId": { "type": "string", "maxLength": 128 },
+        "subtitleFontSizeSp": { "type": "integer" },
+        "subtitleColorHex": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$", "maxLength": 9 },
+        "subtitleBgOpacity": { "type": "number" },
+        "posterCornersRounded": { "type": "boolean" },
+        "blurUnwatchedEpisodeThumbnails": { "type": "boolean" },
+        "reducedMotionEnabled": { "type": "boolean" },
+        "syncCategories": { "type": "object" },
+        "favoriteGenres": { "type": "array" },
+        "notificationsEnabled": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "profileId", "updatedAt"]
+    },
+    "CloudAddonDoc": {
+      "title": "CloudAddonDoc",
+      "description": "Cloud-managed Stremio/Nuvio/M3U/Subtitle/Custom provider definition without credentials.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "type": { "type": "string", "enum": ["STREMIO", "NUVIO_REPO", "M3U", "SUBTITLE", "SPORTS", "CUSTOM"] },
+        "manifestUrl": { "type": "string", "minLength": 8, "maxLength": 600 },
+        "enabled": { "type": "boolean" },
+        "priority": { "type": "integer" },
+        "category": { "type": "string", "maxLength": 60 },
+        "version": { "type": "string", "maxLength": 32 },
+        "description": { "type": "string", "maxLength": 400 },
+        "logoUrl": { "type": "string", "maxLength": 512 },
+        "isDefault": { "type": "boolean" },
+        "status": { "type": "string", "maxLength": 40 },
+        "lastResponseTimeMs": { "type": "integer" },
+        "lastSuccessEpochMs": { "type": "integer" },
+        "requiresExecutablePermission": { "type": "boolean" },
+        "userApprovedExecution": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "uid", "name", "type", "manifestUrl", "enabled", "priority", "isDefault", "createdAt", "updatedAt"]
+    },
+    "DeviceDoc": {
+      "title": "DeviceDoc",
+      "description": "Connected device registered under a user account.",
+      "type": "object",
+      "properties": {
+        "deviceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "platform": { "type": "string", "enum": ["web", "android", "android_tv", "ios", "desktop"] },
+        "userAgent": { "type": "string", "maxLength": 250 },
+        "appVersion": { "type": "string", "maxLength": 32 },
+        "revoked": { "type": "boolean" },
+        "lastActiveAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["deviceId", "uid", "name", "platform", "lastActiveAt", "createdAt", "updatedAt"]
+    },
+    "BackupDoc": {
+      "title": "BackupDoc",
+      "description": "Versioned cloud backup metadata document referencing chunk subcollection.",
+      "type": "object",
+      "properties": {
+        "backupId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "schemaVersion": { "type": "integer" },
+        "categories": { "type": "array", "description": "Up to 12 backup category keys" },
+        "chunkCount": { "type": "integer" },
+        "totalItems": { "type": "integer" },
+        "deviceId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["backupId", "uid", "label", "schemaVersion", "categories", "chunkCount", "totalItems", "createdAt", "updatedAt"]
+    },
+    "BackupChunkDoc": {
+      "title": "BackupChunkDoc",
+      "description": "Bounded chunk of backup items preventing single-document 1MB overflow.",
+      "type": "object",
+      "properties": {
+        "chunkId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "backupId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "minLength": 1, "maxLength": 48 },
+        "index": { "type": "integer" },
+        "items": { "type": "array", "description": "Max 50 items per chunk" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["chunkId", "uid", "backupId", "category", "index", "items", "createdAt"]
+    },
+    "PublicAddonDoc": {
+      "title": "PublicAddonDoc",
+      "description": "Read-only public addon catalog entry managed strictly by admins.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "type": { "type": "string", "enum": ["STREMIO", "NUVIO_REPO", "M3U", "SUBTITLE", "SPORTS", "CUSTOM"] },
+        "manifestUrl": { "type": "string", "minLength": 8, "maxLength": 600 },
+        "enabled": { "type": "boolean" },
+        "priority": { "type": "integer" },
+        "category": { "type": "string", "maxLength": 60 },
+        "version": { "type": "string", "maxLength": 32 },
+        "isDefault": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "type", "manifestUrl", "enabled", "priority", "isDefault", "updatedAt"]
+    },
+    "AppConfigDoc": {
+      "title": "AppConfigDoc",
+      "description": "Read-only public app configuration docs (general, maintenance, version).",
+      "type": "object",
+      "properties": {
+        "configId": { "type": "string", "enum": ["general", "maintenance", "version"] },
+        "maintenanceEnabled": { "type": "boolean" },
+        "maintenanceMessage": { "type": "string", "maxLength": 400 },
+        "minimumAppVersion": { "type": "string", "maxLength": 32 },
+        "latestAppVersion": { "type": "string", "maxLength": 32 },
+        "forceUpdateEnabled": { "type": "boolean" },
+        "updateUrl": { "type": "string", "maxLength": 512 },
+        "announcementEnabled": { "type": "boolean" },
+        "announcementMessage": { "type": "string", "maxLength": 400 },
+        "cloudSyncEnabled": { "type": "boolean" },
+        "animeEnabled": { "type": "boolean" },
+        "liveTvEnabled": { "type": "boolean" },
+        "sportsEnabled": { "type": "boolean" },
+        "externalAudioEnabled": { "type": "boolean" },
+        "providerTimeoutSeconds": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["configId", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Private user account root document."
+    },
+    "/users/{uid}/profiles/{profileId}": {
+      "schema": { "$ref": "#/entities/UserProfileDoc" },
+      "description": "User entertainment profiles."
+    },
+    "/users/{uid}/profiles/{profileId}/watchHistory/{contentId}": {
+      "schema": { "$ref": "#/entities/MediaListDoc" },
+      "description": "Per-profile watched history."
+    },
+    "/users/{uid}/profiles/{profileId}/continueWatching/{contentId}": {
+      "schema": { "$ref": "#/entities/ContinueWatchingDoc" },
+      "description": "Per-profile continue watching playback progress."
+    },
+    "/users/{uid}/profiles/{profileId}/favorites/{contentId}": {
+      "schema": { "$ref": "#/entities/MediaListDoc" },
+      "description": "Per-profile favorites."
+    },
+    "/users/{uid}/profiles/{profileId}/watchlist/{contentId}": {
+      "schema": { "$ref": "#/entities/MediaListDoc" },
+      "description": "Per-profile watchlist."
+    },
+    "/users/{uid}/profiles/{profileId}/searchHistory/{searchId}": {
+      "schema": { "$ref": "#/entities/SearchHistoryDoc" },
+      "description": "Per-profile recent searches."
+    },
+    "/users/{uid}/profiles/{profileId}/audioMappings/{mappingId}": {
+      "schema": { "$ref": "#/entities/AudioMappingDoc" },
+      "description": "Per-profile cross-source audio synchronization mappings (never contains stream URLs)."
+    },
+    "/users/{uid}/profiles/{profileId}/settings/preferences": {
+      "schema": { "$ref": "#/entities/ProfilePreferencesDoc" },
+      "description": "Per-profile synced settings."
+    },
+    "/users/{uid}/addons/{addonId}": {
+      "schema": { "$ref": "#/entities/CloudAddonDoc" },
+      "description": "User cloud add-ons and provider URLs."
+    },
+    "/users/{uid}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/DeviceDoc" },
+      "description": "Connected user devices."
+    },
+    "/users/{uid}/backups/{backupId}": {
+      "schema": { "$ref": "#/entities/BackupDoc" },
+      "description": "Versioned cloud backup metadata."
+    },
+    "/users/{uid}/backups/{backupId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/BackupChunkDoc" },
+      "description": "Chunked backup payloads."
+    },
+    "/publicAddons/{addonId}": {
+      "schema": { "$ref": "#/entities/PublicAddonDoc" },
+      "description": "Read-only public add-on registry."
+    },
+    "/appConfig/{configId}": {
+      "schema": { "$ref": "#/entities/AppConfigDoc" },
+      "description": "Read-only remote app config documents."
+    }
+  }
+}

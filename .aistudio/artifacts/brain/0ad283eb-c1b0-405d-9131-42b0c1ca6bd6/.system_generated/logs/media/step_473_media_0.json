@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "778862437146",
+    "project_id": "noir-614f2",
+    "storage_bucket": "noir-614f2.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:778862437146:android:160de4931f028afffd82a3",
+        "android_client_info": {
+          "package_name": "com.company.noir"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCzN2yNZlFV-3P0tRsO1DNceeELN7hnUKk"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
