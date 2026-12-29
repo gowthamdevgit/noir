@@ -2,8 +2,13 @@ package com.company.noir.presentation.screens
 
 import android.app.Activity
 import android.app.PictureInPictureParams
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
+import android.util.Log
 import android.util.Rational
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -43,6 +48,7 @@ import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.ColorLens
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Lock
@@ -91,6 +97,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem as ExoMediaItem
 import androidx.media3.common.MimeTypes
@@ -102,8 +109,11 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.company.noir.core.AudioSyncCoordinator
@@ -111,18 +121,26 @@ import com.company.noir.core.AudioTrackCandidate
 import com.company.noir.core.AudioTrackSelector
 import com.company.noir.core.DriftCorrectionAction
 import com.company.noir.core.TimeFormatters
+import com.company.noir.core.TorrentPhase
+import com.company.noir.core.TorrentPlaybackState
+import com.company.noir.data.model.AppSettings
 import com.company.noir.data.model.AspectRatioMode
+import com.company.noir.data.model.BufferProfile
 import com.company.noir.data.model.SubtitleTrackInfo
 import com.company.noir.data.model.VideoColorPreset
 import com.company.noir.presentation.components.GlassIconButton
 import com.company.noir.presentation.components.MediaBadge
 import com.company.noir.presentation.components.NoirPulsingDot
 import com.company.noir.presentation.components.TamilAudioBadge
+import com.company.noir.presentation.components.TorrentFilePickerSheet
+import com.company.noir.presentation.components.TorrentLoadingScreen
 import com.company.noir.presentation.theme.LocalNoirAccent
 import com.company.noir.presentation.theme.NoirColors
 import com.company.noir.presentation.theme.noirCardSurface
 import com.company.noir.presentation.theme.noirGlassSurface
 import com.company.noir.presentation.viewmodel.MainViewModel
+import com.company.noir.presentation.viewmodel.PlayerSession
+import java.util.Locale
 import kotlinx.coroutines.delay
 
 private data class EmbeddedAudioTrack(
@@ -185,13 +203,108 @@ fun PlayerScreen(
     onClose: () -> Unit,
     onSwitchSource: () -> Unit
 ) {
-    val session by viewModel.playerSession.collectAsState()
+    val session by viewModel.playerSession.collectAsStateWithLifecycle()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val torrentState by viewModel.torrentState.collectAsStateWithLifecycle()
     val currentSession = session ?: run {
         onClose()
         return
     }
+
+    val isTorrentSource = currentSession.primaryStream.isTorrent && !currentSession.primaryStream.isCached
+    val effectiveStreamUrl = if (isTorrentSource) {
+        torrentState.localStreamUrl
+    } else {
+        currentSession.primaryStream.url
+    }
+
+    if (isTorrentSource && (
+            effectiveStreamUrl.isNullOrBlank() ||
+                torrentState.phase == TorrentPhase.ERROR ||
+                torrentState.phase !in setOf(TorrentPhase.READY_TO_PLAY, TorrentPhase.STREAMING)
+            )
+    ) {
+        TorrentLoadingScreen(
+            media = currentSession.media,
+            stream = currentSession.primaryStream,
+            state = torrentState,
+            onCancel = onClose,
+            onRetry = { viewModel.retryTorrentPlayback() },
+            onSwitchSource = {
+                viewModel.closePlayer()
+                onSwitchSource()
+            },
+            onSelectFile = { fileIndex -> viewModel.selectTorrentFile(fileIndex) }
+        )
+        return
+    }
+
+    if (effectiveStreamUrl.isNullOrBlank() || effectiveStreamUrl.startsWith("magnet:", ignoreCase = true)) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(24.dp)
+                    .noirCardSurface(shape = RoundedCornerShape(22.dp))
+                    .padding(22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text("Playback Initialization Failed", style = MaterialTheme.typography.titleLarge)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "Source URL is unavailable or unsupported directly by ExoPlayer.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = NoirColors.TextSecondary
+                )
+                Spacer(Modifier.height(16.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(onClick = onClose, shape = RoundedCornerShape(12.dp)) {
+                        Text("Close", color = Color.White)
+                    }
+                    Button(
+                        onClick = {
+                            viewModel.closePlayer()
+                            onSwitchSource()
+                        },
+                        shape = RoundedCornerShape(12.dp)
+                    ) { Text("Switch Source") }
+                }
+            }
+        }
+        return
+    }
+
+    NoirActiveExoPlayer(
+        viewModel = viewModel,
+        currentSession = currentSession,
+        settings = settings,
+        torrentState = torrentState,
+        isTorrentSource = isTorrentSource,
+        effectiveStreamUrl = effectiveStreamUrl,
+        onClose = onClose,
+        onSwitchSource = onSwitchSource
+    )
+}
+
+@OptIn(UnstableApi::class)
+@Composable
+private fun NoirActiveExoPlayer(
+    viewModel: MainViewModel,
+    currentSession: PlayerSession,
+    settings: AppSettings,
+    torrentState: TorrentPlaybackState,
+    isTorrentSource: Boolean,
+    effectiveStreamUrl: String,
+    onClose: () -> Unit,
+    onSwitchSource: () -> Unit
+) {
     val context = LocalContext.current
     val accent = LocalNoirAccent.current
+    var showTorrentFilePicker by remember { mutableStateOf(false) }
 
     val hasExternalAudio = currentSession.externalAudioStream?.url != null
     val syncCoordinator = remember(currentSession.media.id) {
@@ -202,7 +315,12 @@ fun PlayerScreen(
 
     var isPlaying by remember { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(true) }
-    var playbackError by remember { mutableStateOf<String?>(null) }
+    var playbackError by remember(currentSession.primaryStream.id, effectiveStreamUrl) {
+        mutableStateOf<String?>(null)
+    }
+    var transientRetryAttempted by remember(currentSession.primaryStream.id, effectiveStreamUrl) {
+        mutableStateOf(false)
+    }
     var positionMs by remember { mutableLongStateOf(currentSession.initialPositionMs) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var audioOffsetMs by remember { mutableLongStateOf(currentSession.initialAudioOffsetMs) }
@@ -212,8 +330,12 @@ fun PlayerScreen(
     var showAudioDrawer by remember { mutableStateOf(false) }
     var showSyncDrawer by remember { mutableStateOf(false) }
     var showSubsDrawer by remember { mutableStateOf(false) }
-    var audioTracks by remember(currentSession.primaryStream.url) { mutableStateOf<List<EmbeddedAudioTrack>>(emptyList()) }
-    var autoAudioAppliedForStream by remember(currentSession.primaryStream.url) { mutableStateOf(false) }
+    var audioTracks by remember(currentSession.primaryStream.id, effectiveStreamUrl) {
+        mutableStateOf<List<EmbeddedAudioTrack>>(emptyList())
+    }
+    var autoAudioAppliedForStream by remember(currentSession.primaryStream.id, effectiveStreamUrl) {
+        mutableStateOf(false)
+    }
     var selectedSubtitle by remember { mutableStateOf<SubtitleTrackInfo?>(null) }
     var anchorVideoPosMs by remember { mutableStateOf<Long?>(null) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
@@ -234,34 +356,64 @@ fun PlayerScreen(
         }
     }
 
-    val primaryPlayer = remember(currentSession.primaryStream.url) {
+    val primaryPlayer = remember(currentSession.primaryStream.id, effectiveStreamUrl) {
         val httpFactory = DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
-            .setDefaultRequestProperties(currentSession.primaryStream.headers)
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(if (isTorrentSource) 35_000 else 18_000)
+            .setDefaultRequestProperties(
+                if (isTorrentSource) emptyMap() else currentSession.primaryStream.headers
+            )
         val preferredCodes = AudioTrackSelector.buildPreferredAudioCodes(
             primaryLanguage = currentSession.preferredAudioLanguage,
             secondaryLanguage = currentSession.secondaryAudioLanguage
         )
-        ExoPlayer.Builder(context)
+        val loadControl = when (settings.bufferProfile) {
+            BufferProfile.LOW_LATENCY -> DefaultLoadControl.Builder()
+                .setBufferDurationsMs(4_000, 15_000, 750, 1_500)
+                .build()
+            BufferProfile.LARGE_CACHE -> DefaultLoadControl.Builder()
+                .setBufferDurationsMs(25_000, 90_000, 2_500, 5_000)
+                .build()
+            BufferProfile.BALANCED -> DefaultLoadControl.Builder()
+                .setBufferDurationsMs(12_000, 45_000, 1_500, 3_000)
+                .build()
+        }
+        val renderersFactory = DefaultRenderersFactory(context)
+            .setEnableDecoderFallback(true)
+            .setExtensionRendererMode(
+                if (settings.hardwareDecoding) {
+                    DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
+                } else {
+                    DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF
+                }
+            )
+        Log.i(
+            "NOIR_PLAYER",
+            "Initializing ExoPlayer for title='${currentSession.media.title}' torrent=$isTorrentSource"
+        )
+        val trackSelector = DefaultTrackSelector(context).apply {
+            parameters = buildUponParameters()
+                .setPreferredAudioLanguages(*preferredCodes.toTypedArray())
+                .setTunnelingEnabled(settings.tunnelMode)
+                .build()
+        }
+        ExoPlayer.Builder(context, renderersFactory)
             .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+            .setTrackSelector(trackSelector)
+            .setLoadControl(loadControl)
             .build()
             .apply {
-                trackSelectionParameters = trackSelectionParameters.buildUpon()
-                    .setPreferredAudioLanguages(*preferredCodes.toTypedArray())
-                    .build()
-                val url = currentSession.primaryStream.url
-                if (!url.isNullOrBlank()) {
-                    setMediaItem(ExoMediaItem.fromUri(url))
-                    if (hasExternalAudio) {
-                        // Completely mute Source 1 audio when Source 2 external audio is active
-                        volume = 0f
-                    }
-                    if (currentSession.initialPositionMs > 0L && !currentSession.primaryStream.isLive) {
-                        seekTo(currentSession.initialPositionMs)
-                    }
-                    prepare()
-                    playWhenReady = true
+                setMediaItem(ExoMediaItem.fromUri(effectiveStreamUrl))
+                if (hasExternalAudio) {
+                    // Completely mute Source 1 audio when Source 2 external audio is active
+                    volume = 0f
                 }
+                if (currentSession.initialPositionMs > 0L && !currentSession.primaryStream.isLive) {
+                    seekTo(currentSession.initialPositionMs)
+                }
+                prepare()
+                playWhenReady = true
             }
     }
 
@@ -326,12 +478,33 @@ fun PlayerScreen(
     DisposableEffect(primaryPlayer) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
+                val stateLabel = when (state) {
+                    Player.STATE_IDLE -> "IDLE"
+                    Player.STATE_BUFFERING -> "BUFFERING"
+                    Player.STATE_READY -> "READY"
+                    Player.STATE_ENDED -> "ENDED"
+                    else -> state.toString()
+                }
+                Log.i("NOIR_PLAYER", "onPlaybackStateChanged -> $stateLabel posMs=${primaryPlayer.currentPosition}")
                 isBuffering = state == Player.STATE_BUFFERING
                 if (state == Player.STATE_READY) {
                     playbackError = null
+                    transientRetryAttempted = false
                     durationMs = primaryPlayer.duration.coerceAtLeast(0L)
                     audioTracks = extractAudioTracks(primaryPlayer.currentTracks)
+                    if (primaryPlayer.playWhenReady) {
+                        viewModel.markStreamVerifiedPlayed(currentSession.primaryStream.id)
+                        if (isTorrentSource) viewModel.markTorrentExoPlayerStarted()
+                    }
                 }
+            }
+
+            override fun onRenderedFirstFrame() {
+                Log.i("NOIR_PLAYER", "Rendered first video frame cleanly")
+                if (isTorrentSource) {
+                    viewModel.markTorrentExoPlayerStarted()
+                }
+                viewModel.markStreamVerifiedPlayed(currentSession.primaryStream.id)
             }
 
             override fun onTracksChanged(tracks: Tracks) {
@@ -379,6 +552,9 @@ fun PlayerScreen(
 
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+                if (playing) {
+                    viewModel.markStreamVerifiedPlayed(currentSession.primaryStream.id)
+                }
                 if (audioPlayer != null) {
                     if (playing && !audioPlayer.isPlaying) audioPlayer.play()
                     if (!playing && audioPlayer.isPlaying) audioPlayer.pause()
@@ -386,11 +562,74 @@ fun PlayerScreen(
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                playbackError = error.localizedMessage ?: "Playback failed for this stream source."
+                Log.e(
+                    "NOIR_PLAYBACK_ERROR",
+                    "ExoPlayer error code=${error.errorCodeName} (${error.errorCode}): ${error.message}",
+                    error
+                )
+                val resumePos = primaryPlayer.currentPosition.coerceAtLeast(positionMs)
+                val isNetworkTransient = error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+                    error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED
+                if (isNetworkTransient && !transientRetryAttempted) {
+                    transientRetryAttempted = true
+                    playbackError = "Connection interrupted, reconnecting..."
+                    isBuffering = true
+                    if (resumePos > 0L && !currentSession.primaryStream.isLive) {
+                        primaryPlayer.seekTo(resumePos)
+                    }
+                    primaryPlayer.prepare()
+                    primaryPlayer.playWhenReady = true
+                    return
+                }
+                if (settings.autoFallbackOnError) {
+                    val next = viewModel.switchToFallbackStream(
+                        failedStreamId = currentSession.primaryStream.id,
+                        positionMs = resumePos,
+                        audioOffsetMs = audioOffsetMs
+                    )
+                    if (next != null) {
+                        playbackError = null
+                        viewModel.showMessage("Stream failed — switched to ${next.providerName}")
+                        return
+                    }
+                }
+                val isCodecError = error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED
+                playbackError = if (isCodecError) {
+                    "Unsupported video codec on this device (${error.errorCodeName}). Try another source."
+                } else {
+                    error.localizedMessage ?: "Playback failed for this stream source."
+                }
                 isBuffering = false
             }
         }
         primaryPlayer.addListener(listener)
+
+        // Automatic network reconnection recovery while active in PlayerScreen
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val netCallback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                primaryPlayer.applicationLooper.let { looper ->
+                    android.os.Handler(looper).post {
+                        if (playbackError != null || primaryPlayer.playerError != null) {
+                            playbackError = null
+                            isBuffering = true
+                            val resumePos = primaryPlayer.currentPosition.coerceAtLeast(positionMs)
+                            if (resumePos > 0L && !currentSession.primaryStream.isLive) {
+                                primaryPlayer.seekTo(resumePos)
+                            }
+                            primaryPlayer.prepare()
+                            primaryPlayer.playWhenReady = true
+                        }
+                    }
+                }
+            }
+        }
+        runCatching {
+            cm?.registerNetworkCallback(NetworkRequest.Builder().build(), netCallback)
+        }
 
         val lifecycleObserver = LifecycleEventObserver { _, event ->
             val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
@@ -410,6 +649,7 @@ fun PlayerScreen(
         lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
 
         onDispose {
+            runCatching { cm?.unregisterNetworkCallback(netCallback) }
             lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
             viewModel.updatePlaybackProgress(
                 media = currentSession.media,
@@ -495,6 +735,9 @@ fun PlayerScreen(
                 }
             },
             update = { view ->
+                if (view.player !== primaryPlayer) {
+                    view.player = primaryPlayer
+                }
                 view.resizeMode = when (aspectMode) {
                     AspectRatioMode.FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
                     AspectRatioMode.ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
@@ -509,14 +752,27 @@ fun PlayerScreen(
         }
 
         if (isBuffering && playbackError == null) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .size(58.dp)
-                    .noirGlassSurface(shape = CircleShape),
-                contentAlignment = Alignment.Center
+            Column(
+                modifier = Modifier.align(Alignment.Center),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                CircularProgressIndicator(color = accent, strokeWidth = 2.5.dp, modifier = Modifier.size(30.dp))
+                Box(
+                    modifier = Modifier
+                        .size(58.dp)
+                        .noirGlassSurface(shape = CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(color = accent, strokeWidth = 2.5.dp, modifier = Modifier.size(30.dp))
+                }
+                if (isTorrentSource) {
+                    val speedStr = String.format(Locale.US, "%.2f", torrentState.downloadSpeedMbPerSec)
+                    MediaBadge(
+                        text = "$speedStr MB/s · ${torrentState.connectedPeers} peers · ${torrentState.availableSeeds} seeds",
+                        color = NoirColors.Glass,
+                        textColor = Color.White
+                    )
+                }
             }
         }
 
@@ -635,6 +891,9 @@ fun PlayerScreen(
                             Text(
                                 text = buildString {
                                     append(currentSession.primaryStream.providerName)
+                                    if (isTorrentSource) {
+                                        append(" · ${String.format(Locale.US, "%.2f", torrentState.downloadSpeedMbPerSec)} MB/s · ${torrentState.connectedPeers} peers")
+                                    }
                                     if (hasExternalAudio) append(" · Audio 2 Sync")
                                 },
                                 style = MaterialTheme.typography.bodySmall,
@@ -645,6 +904,13 @@ fun PlayerScreen(
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (isTorrentSource && torrentState.availableVideoFiles.size > 1) {
+                            GlassIconButton(
+                                icon = Icons.Default.FolderOpen,
+                                contentDescription = "Torrent Files",
+                                onClick = { showTorrentFilePicker = true }
+                            )
+                        }
                         GlassIconButton(
                             icon = Icons.Default.Lock,
                             contentDescription = "Lock controls",
@@ -1027,9 +1293,8 @@ fun PlayerScreen(
                                     accent = accent,
                                     onClick = {
                                         selectedSubtitle = null
-                                        val url = currentSession.primaryStream.url ?: return@PlayerPillButton
                                         val resumePos = primaryPlayer.currentPosition
-                                        primaryPlayer.setMediaItem(ExoMediaItem.fromUri(url))
+                                        primaryPlayer.setMediaItem(ExoMediaItem.fromUri(effectiveStreamUrl))
                                         primaryPlayer.seekTo(resumePos)
                                         primaryPlayer.prepare()
                                     }
@@ -1042,7 +1307,6 @@ fun PlayerScreen(
                                         accent = accent,
                                         onClick = {
                                             selectedSubtitle = sub
-                                            val url = currentSession.primaryStream.url ?: return@PlayerPillButton
                                             val mime = when {
                                                 sub.url.contains(".vtt", true) -> MimeTypes.TEXT_VTT
                                                 sub.url.contains(".ass", true) || sub.url.contains(".ssa", true) -> MimeTypes.TEXT_SSA
@@ -1055,7 +1319,7 @@ fun PlayerScreen(
                                                 .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
                                                 .build()
                                             val mediaWithSub = ExoMediaItem.Builder()
-                                                .setUri(url)
+                                                .setUri(effectiveStreamUrl)
                                                 .setSubtitleConfigurations(listOf(subCfg))
                                                 .build()
                                             val resumePos = primaryPlayer.currentPosition
@@ -1159,6 +1423,19 @@ fun PlayerScreen(
                     }
                 }
             }
+        }
+
+        if (showTorrentFilePicker && torrentState.availableVideoFiles.isNotEmpty()) {
+            TorrentFilePickerSheet(
+                files = torrentState.availableVideoFiles,
+                selectedFileIndex = torrentState.selectedFile?.fileIndex,
+                accent = accent,
+                onSelect = { idx ->
+                    showTorrentFilePicker = false
+                    viewModel.selectTorrentFile(idx)
+                },
+                onDismiss = { showTorrentFilePicker = false }
+            )
         }
     }
 }

@@ -7,6 +7,7 @@ object NoirRoutes {
     const val LIVE = "live"
     const val LIBRARY = "library"
     const val DETAILS = "details"
+    const val ACTOR_DETAILS = "actor_details"
     const val PLAYER = "player"
     const val EXTENSIONS = "extensions"
     const val INTEGRATIONS = "integrations"

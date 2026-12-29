@@ -9,10 +9,14 @@ import com.company.noir.core.BuiltinExtensions
 import com.company.noir.core.Ranking
 import com.company.noir.core.SmartRankPreferences
 import com.company.noir.core.SmartSourceRanker
+import com.company.noir.core.StreamFilterOption
+import com.company.noir.core.TorrentPlaybackState
 import com.company.noir.data.local.LivePlaylistEntity
+import com.company.noir.data.model.ActorCreditItem
 import com.company.noir.data.model.AppRemoteConfig
 import com.company.noir.data.model.AppSettings
 import com.company.noir.data.model.DeviceRecord
+import com.company.noir.data.model.EpisodeItem
 import com.company.noir.data.model.ExtensionConfigBackup
 import com.company.noir.data.model.ExtensionInstallPreview
 import com.company.noir.data.model.ExtensionItem
@@ -20,9 +24,13 @@ import com.company.noir.data.model.ExtensionKind
 import com.company.noir.data.model.LiveTvChannel
 import com.company.noir.data.model.LiveTvPlaylist
 import com.company.noir.data.model.MediaItem
+import com.company.noir.data.model.MediaRatings
 import com.company.noir.data.model.MediaType
+import com.company.noir.data.model.PersonDetails
 import com.company.noir.data.model.PersonalServerConfig
 import com.company.noir.data.model.ProviderFetchStatus
+import com.company.noir.data.model.StreamHealthReport
+import com.company.noir.data.model.StreamHealthState
 import com.company.noir.data.model.StreamSortMode
 import com.company.noir.data.model.StreamSource
 import com.company.noir.data.model.SubtitleTrackInfo
@@ -33,9 +41,12 @@ import com.company.noir.data.remote.firebase.AuthResult
 import com.company.noir.data.remote.firebase.SyncHelpers
 import com.company.noir.data.repository.NoirRepository
 import com.google.firebase.auth.FirebaseUser
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -61,6 +72,8 @@ data class PlayerSession(
     val media: MediaItem,
     val primaryStream: StreamSource,
     val externalAudioStream: StreamSource? = null,
+    val candidateStreams: List<StreamSource> = emptyList(),
+    val failedStreamIds: Set<String> = emptySet(),
     val episodeId: String? = null,
     val season: Int? = null,
     val episode: Int? = null,
@@ -77,10 +90,14 @@ data class StreamSheetState(
     val media: MediaItem? = null,
     val episodeId: String? = null,
     val isLoading: Boolean = false,
+    val isProbingHealth: Boolean = false,
+    val checkedCount: Int = 0,
+    val totalToCheck: Int = 0,
+    val hasUserInteracted: Boolean = false,
     val streams: List<StreamSource> = emptyList(),
     val statuses: List<ProviderFetchStatus> = emptyList(),
     val sortMode: StreamSortMode = StreamSortMode.SMART,
-    val activeFilter: String = "All",
+    val activeFilter: String = StreamFilterOption.ALL.label,
     val error: String? = null
 )
 
@@ -149,11 +166,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _isLoadingDetails = MutableStateFlow(false)
     val isLoadingDetails: StateFlow<Boolean> = _isLoadingDetails.asStateFlow()
 
+    private val _detailsError = MutableStateFlow<String?>(null)
+    val detailsError: StateFlow<String?> = _detailsError.asStateFlow()
+
+    private val _loadingSeason = MutableStateFlow<Int?>(null)
+    val loadingSeason: StateFlow<Int?> = _loadingSeason.asStateFlow()
+
+    private val _selectedPerson = MutableStateFlow<PersonDetails?>(null)
+    val selectedPerson: StateFlow<PersonDetails?> = _selectedPerson.asStateFlow()
+
+    private val _isLoadingPerson = MutableStateFlow(false)
+    val isLoadingPerson: StateFlow<Boolean> = _isLoadingPerson.asStateFlow()
+
+    private val _personError = MutableStateFlow<String?>(null)
+    val personError: StateFlow<String?> = _personError.asStateFlow()
+
+    private val _verifiedPlayedIds = MutableStateFlow<Set<String>>(emptySet())
+    private var detailsJob: Job? = null
+    private var personJob: Job? = null
+    private var healthCheckJob: Job? = null
+    private var supportedCodecsCache: Set<String> = emptySet()
+
     private val _streamSheet = MutableStateFlow(StreamSheetState())
     val streamSheet: StateFlow<StreamSheetState> = _streamSheet.asStateFlow()
 
     private val _playerSession = MutableStateFlow<PlayerSession?>(null)
     val playerSession: StateFlow<PlayerSession?> = _playerSession.asStateFlow()
+
+    val torrentState: StateFlow<TorrentPlaybackState> = repository.torrentEngine.state
 
     private val _installPreview = MutableStateFlow<ExtensionInstallPreview?>(null)
     val installPreview: StateFlow<ExtensionInstallPreview?> = _installPreview.asStateFlow()
@@ -182,6 +222,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var lastCloudProgressPushMs: Long = 0L
 
     init {
+        viewModelScope.launch(Dispatchers.Default) {
+            supportedCodecsCache = SmartSourceRanker.detectDeviceVideoCodecs()
+        }
+        viewModelScope.launch {
+            var firstEmit = true
+            repository.networkEpochFlow.collect {
+                if (firstEmit) {
+                    firstEmit = false
+                    return@collect
+                }
+                val sheet = _streamSheet.value
+                if (sheet.isOpen && sheet.streams.isNotEmpty() && !sheet.isLoading) {
+                    runBackgroundHealthChecks(
+                        streams = sheet.streams,
+                        prioritizeIds = sheet.streams.take(6).mapTo(HashSet()) { it.id },
+                        forceRefresh = true
+                    )
+                }
+            }
+        }
         viewModelScope.launch {
             repository.ensureBuiltinExtensionsSeeded()
             loadHomeFeed()
@@ -323,23 +383,105 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openDetails(item: MediaItem) {
+        detailsJob?.cancel()
         _selectedMedia.value = item
-        viewModelScope.launch {
+        _detailsError.value = null
+        detailsJob = viewModelScope.launch {
             _isLoadingDetails.value = true
-            val cinemeta = BuiltinExtensions.ALL_EXTENSIONS.find { it.id == "com.linvo.cinemeta" }
-            val targetType = if (item.type == MediaType.SERIES || item.type == MediaType.ANIME) "series" else "movie"
-            val enriched = if (cinemeta != null && item.id.startsWith("tt")) {
-                runCatching { repository.api.fetchStremioMeta(cinemeta, targetType, item.id) }.getOrNull()
-            } else null
-            if (enriched != null) {
-                _selectedMedia.value = enriched.copy(
-                    isTamilNative = item.isTamilNative || enriched.isTamilNative,
-                    posterUrl = enriched.posterUrl ?: item.posterUrl,
-                    backdropUrl = enriched.backdropUrl ?: item.backdropUrl
-                )
-            }
+            runCatching { repository.enrichMediaDetails(item) }
+                .onSuccess { enriched ->
+                    _selectedMedia.value = enriched.copy(
+                        isTamilNative = item.isTamilNative || enriched.isTamilNative,
+                        posterUrl = enriched.posterUrl ?: item.posterUrl,
+                        backdropUrl = enriched.backdropUrl ?: item.backdropUrl
+                    )
+                }
+                .onFailure { err ->
+                    _detailsError.value = err.message ?: "Unable to load full metadata"
+                }
             _isLoadingDetails.value = false
         }
+    }
+
+    fun loadSeasonEpisodes(seasonNumber: Int) {
+        val current = _selectedMedia.value ?: return
+        if (current.episodes.any { it.season == seasonNumber }) return
+        viewModelScope.launch {
+            _loadingSeason.value = seasonNumber
+            runCatching { repository.fetchTmdbSeasonEpisodes(current, seasonNumber) }
+                .onSuccess { loaded ->
+                    if (loaded.isNotEmpty()) {
+                        _selectedMedia.update { media ->
+                            if (media == null || media.id != current.id) media
+                            else {
+                                val merged = (media.episodes.filter { it.season != seasonNumber } + loaded)
+                                    .sortedWith(compareBy({ it.season }, { it.episode }))
+                                media.copy(episodes = merged)
+                            }
+                        }
+                    }
+                }
+            _loadingSeason.value = null
+        }
+    }
+
+    fun openPerson(personId: Int) {
+        personJob?.cancel()
+        _selectedPerson.value = null
+        _personError.value = null
+        personJob = viewModelScope.launch {
+            _isLoadingPerson.value = true
+            runCatching { repository.fetchPersonDetails(personId) }
+                .onSuccess { person ->
+                    if (person != null) {
+                        _selectedPerson.value = person
+                    } else {
+                        _personError.value = "Actor profile not found"
+                    }
+                }
+                .onFailure { err ->
+                    _personError.value = err.message ?: "Failed to load actor profile"
+                }
+            _isLoadingPerson.value = false
+        }
+    }
+
+    fun openCreditDetails(credit: ActorCreditItem) {
+        val prefix = if (credit.mediaType == MediaType.SERIES || credit.mediaType == MediaType.ANIME) "tv" else "movie"
+        val stub = MediaItem(
+            id = "tmdb:$prefix:${credit.tmdbId}",
+            tmdbId = credit.tmdbId,
+            title = credit.title,
+            type = credit.mediaType,
+            year = credit.year,
+            posterUrl = credit.posterUrl,
+            backdropUrl = credit.backdropUrl,
+            ratings = MediaRatings(tmdb = credit.rating),
+            popularity = credit.popularity
+        )
+        openDetails(stub)
+    }
+
+    private suspend fun buildRankPrefs(): SmartRankPreferences {
+        if (supportedCodecsCache.isEmpty()) {
+            supportedCodecsCache = withContext(Dispatchers.Default) {
+                SmartSourceRanker.detectDeviceVideoCodecs()
+            }
+        }
+        val activeLang = resolveActiveAudioLanguage()
+        val qualityPrefHeight = when (settings.value.defaultQuality.uppercase()) {
+            "4K", "2160P" -> 2160
+            "720P" -> 720
+            else -> 1080
+        }
+        return SmartRankPreferences(
+            preferredLanguage = activeLang,
+            prioritizeTamil = activeLang.equals("Tamil", true) || settings.value.prioritizeTamilAudio,
+            preferDirectPlayable = true,
+            preferredHeight = qualityPrefHeight,
+            supportedVideoCodecs = supportedCodecsCache,
+            preferMultiAudio = true
+        )
     }
 
     private fun resolveActiveAudioLanguage(): String {
@@ -351,18 +493,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openStreamSheet(media: MediaItem, episodeId: String? = null) {
-        _streamSheet.value = StreamSheetState(isOpen = true, media = media, episodeId = episodeId, isLoading = true)
+        healthCheckJob?.cancel()
+        _streamSheet.value = StreamSheetState(
+            isOpen = true,
+            media = media,
+            episodeId = episodeId,
+            isLoading = true,
+            sortMode = _streamSheet.value.sortMode
+        )
         viewModelScope.launch {
-            val activeLang = resolveActiveAudioLanguage()
+            val prefs = buildRankPrefs()
             val (streams, statuses) = repository.fetchStreamsAcrossProviders(media, episodeId)
+            val verifiedIds = _verifiedPlayedIds.value
+            val initialWithCache = streams.map { s ->
+                val cached = repository.healthChecker.getCachedReport(s)
+                val played = verifiedIds.contains(s.id)
+                when {
+                    cached != null -> s.copy(
+                        healthReport = cached.copy(verifiedPlayed = played || cached.verifiedPlayed),
+                        latencyMs = cached.ttfbMs ?: cached.latencyMs,
+                        healthStatus = if (cached.state == StreamHealthState.UNAVAILABLE) "dead" else "ok",
+                        seeders = cached.seeders ?: s.seeders,
+                        peers = cached.peers ?: s.peers
+                    )
+                    played -> s.copy(healthReport = s.healthReport.copy(verifiedPlayed = true))
+                    else -> s
+                }
+            }
             val ranked = SmartSourceRanker.rankStreams(
-                streams,
+                initialWithCache,
                 sortMode = _streamSheet.value.sortMode,
-                prefs = SmartRankPreferences(
-                    preferredLanguage = activeLang,
-                    prioritizeTamil = activeLang.equals("Tamil", true) || settings.value.prioritizeTamilAudio
-                )
+                prefs = prefs
             )
+            // Update currently selected media audio languages strictly from discovered streams
+            val discoveredLangs = ranked.flatMap { it.languages }.distinct()
+            if (discoveredLangs.isNotEmpty()) {
+                _selectedMedia.update { current ->
+                    if (current != null && current.id == media.id) {
+                        val merged = (discoveredLangs + current.audioLanguages).distinct()
+                        current.copy(audioLanguages = merged)
+                    } else current
+                }
+            }
+
             _streamSheet.update {
                 it.copy(
                     isLoading = false,
@@ -371,25 +544,153 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     error = if (ranked.isEmpty()) "No playable streams returned by enabled providers." else null
                 )
             }
+            if (ranked.isNotEmpty()) {
+                val topVisibleIds = ranked.take(6).mapTo(HashSet()) { it.id }
+                runBackgroundHealthChecks(ranked, prioritizeIds = topVisibleIds, forceRefresh = false)
+            }
+        }
+    }
+
+    private fun runBackgroundHealthChecks(
+        streams: List<StreamSource>,
+        prioritizeIds: Set<String>,
+        forceRefresh: Boolean
+    ) {
+        healthCheckJob?.cancel()
+        if (streams.isEmpty()) return
+        val verifiable = streams.filter { !it.isExternalOnly }
+        if (verifiable.isEmpty()) return
+
+        healthCheckJob = viewModelScope.launch {
+            val prefs = buildRankPrefs()
+            val allowLan = settings.value.allowLanHosts
+            val verifiableIds = verifiable.mapTo(HashSet()) { it.id }
+            _streamSheet.update { state ->
+                state.copy(
+                    isProbingHealth = true,
+                    checkedCount = 0,
+                    totalToCheck = verifiable.size,
+                    streams = state.streams.map { s ->
+                        if (s.id in verifiableIds && (forceRefresh || s.healthReport.checkedAtEpochMs == 0L)) {
+                            s.copy(healthReport = s.healthReport.copy(state = StreamHealthState.CHECKING))
+                        } else s
+                    }
+                )
+            }
+
+            repository.healthChecker.checkBatch(
+                streams = verifiable,
+                prioritizeIds = prioritizeIds,
+                allowLan = allowLan,
+                forceRefresh = forceRefresh
+            ) { streamId, report ->
+                val wasPlayed = _verifiedPlayedIds.value.contains(streamId)
+                val finalReport = report.copy(verifiedPlayed = wasPlayed || report.verifiedPlayed)
+                _streamSheet.update { state ->
+                    if (!state.isOpen) return@update state
+                    val updatedList = state.streams.map { s ->
+                        if (s.id == streamId) {
+                            val updatedStream = s.copy(
+                                healthReport = finalReport,
+                                latencyMs = finalReport.ttfbMs ?: finalReport.latencyMs,
+                                seeders = finalReport.seeders ?: s.seeders,
+                                peers = finalReport.peers ?: s.peers,
+                                healthStatus = when (finalReport.state) {
+                                    StreamHealthState.UNAVAILABLE -> "dead"
+                                    StreamHealthState.EXCELLENT, StreamHealthState.GOOD, StreamHealthState.AVERAGE -> "ok"
+                                    else -> null
+                                }
+                            )
+                            SmartSourceRanker.scoreStream(updatedStream, prefs)
+                        } else s
+                    }
+                    state.copy(
+                        streams = updatedList,
+                        checkedCount = (state.checkedCount + 1).coerceAtMost(state.totalToCheck)
+                    )
+                }
+            }
+
+            // Re-rank once probing completes ONLY if user hasn't started scrolling/interacting
+            _streamSheet.update { state ->
+                if (!state.isOpen) return@update state
+                val finalStreams = if (!state.hasUserInteracted) {
+                    SmartSourceRanker.rankStreams(state.streams, state.sortMode, prefs)
+                } else {
+                    state.streams
+                }
+                state.copy(isProbingHealth = false, streams = finalStreams)
+            }
+        }
+    }
+
+    fun refreshStreamHealth() {
+        val sheet = _streamSheet.value
+        if (!sheet.isOpen || sheet.streams.isEmpty()) return
+        repository.healthChecker.invalidateCache()
+        _streamSheet.update { it.copy(hasUserInteracted = false) }
+        val topIds = sheet.streams.take(6).mapTo(HashSet()) { it.id }
+        runBackgroundHealthChecks(sheet.streams, prioritizeIds = topIds, forceRefresh = true)
+    }
+
+    fun markUserInteractedInStreamSheet() {
+        if (!_streamSheet.value.hasUserInteracted) {
+            _streamSheet.update { it.copy(hasUserInteracted = true) }
+        }
+    }
+
+    fun retryStreamHealth(stream: StreamSource) {
+        viewModelScope.launch {
+            val prefs = buildRankPrefs()
+            _streamSheet.update { state ->
+                state.copy(
+                    streams = state.streams.map { s ->
+                        if (s.id == stream.id) {
+                            s.copy(healthReport = s.healthReport.copy(state = StreamHealthState.CHECKING))
+                        } else s
+                    }
+                )
+            }
+            val report = repository.healthChecker.checkStream(
+                stream = stream,
+                allowLan = settings.value.allowLanHosts,
+                forceRefresh = true
+            )
+            val wasPlayed = _verifiedPlayedIds.value.contains(stream.id)
+            val finalReport = report.copy(verifiedPlayed = wasPlayed || report.verifiedPlayed)
+            _streamSheet.update { state ->
+                state.copy(
+                    streams = state.streams.map { s ->
+                        if (s.id == stream.id) {
+                            SmartSourceRanker.scoreStream(
+                                s.copy(
+                                    healthReport = finalReport,
+                                    latencyMs = finalReport.ttfbMs ?: finalReport.latencyMs,
+                                    seeders = finalReport.seeders ?: s.seeders,
+                                    peers = finalReport.peers ?: s.peers,
+                                    healthStatus = if (finalReport.state == StreamHealthState.UNAVAILABLE) "dead" else "ok"
+                                ),
+                                prefs
+                            )
+                        } else s
+                    }
+                )
+            }
         }
     }
 
     fun closeStreamSheet() {
-        _streamSheet.update { it.copy(isOpen = false) }
+        healthCheckJob?.cancel()
+        _streamSheet.update { it.copy(isOpen = false, isProbingHealth = false) }
     }
 
     fun updateStreamSort(mode: StreamSortMode) {
-        val activeLang = resolveActiveAudioLanguage()
-        _streamSheet.update { state ->
-            val ranked = SmartSourceRanker.rankStreams(
-                state.streams,
-                sortMode = mode,
-                prefs = SmartRankPreferences(
-                    preferredLanguage = activeLang,
-                    prioritizeTamil = activeLang.equals("Tamil", true) || settings.value.prioritizeTamilAudio
-                )
-            )
-            state.copy(sortMode = mode, streams = ranked)
+        viewModelScope.launch {
+            val prefs = buildRankPrefs()
+            _streamSheet.update { state ->
+                val ranked = SmartSourceRanker.rankStreams(state.streams, sortMode = mode, prefs = prefs)
+                state.copy(sortMode = mode, streams = ranked, hasUserInteracted = false)
+            }
         }
     }
 
@@ -398,18 +699,80 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun probeStreamHealth(stream: StreamSource) {
-        val url = stream.url ?: return
-        viewModelScope.launch {
-            val (status, latency) = repository.api.probeStreamHealth(url, stream.headers, settings.value.allowLanHosts)
-            _streamSheet.update { state ->
-                state.copy(
-                    streams = state.streams.map {
-                        if (it.id == stream.id) it.copy(healthStatus = status, latencyMs = latency) else it
-                    }
-                )
-            }
-            showMessage(if (status == "ok") "Stream reachable (${latency}ms)" else "Stream unreachable")
+        retryStreamHealth(stream)
+    }
+
+    fun markStreamVerifiedPlayed(streamId: String) {
+        _verifiedPlayedIds.update { it + streamId }
+        _streamSheet.update { state ->
+            state.copy(
+                streams = state.streams.map { s ->
+                    if (s.id == streamId) {
+                        s.copy(healthReport = s.healthReport.copy(verifiedPlayed = true))
+                    } else s
+                }
+            )
         }
+        _playerSession.update { session ->
+            if (session == null) null
+            else session.copy(
+                primaryStream = if (session.primaryStream.id == streamId) {
+                    session.primaryStream.copy(
+                        healthReport = session.primaryStream.healthReport.copy(verifiedPlayed = true)
+                    )
+                } else session.primaryStream
+            )
+        }
+    }
+
+    fun switchToFallbackStream(
+        failedStreamId: String,
+        positionMs: Long,
+        audioOffsetMs: Long
+    ): StreamSource? {
+        val session = _playerSession.value ?: return null
+        val updatedFailed = session.failedStreamIds + failedStreamId
+        _streamSheet.update { state ->
+            state.copy(
+                streams = state.streams.map { s ->
+                    if (s.id == failedStreamId) {
+                        s.copy(
+                            healthStatus = "dead",
+                            healthReport = s.healthReport.copy(
+                                state = StreamHealthState.UNAVAILABLE,
+                                detail = "Playback failed on this device",
+                                verifiedPlayed = false
+                            )
+                        )
+                    } else s
+                }
+            )
+        }
+        val next = session.candidateStreams.firstOrNull { candidate ->
+            candidate.id !in updatedFailed &&
+                !candidate.isExternalOnly &&
+                candidate.healthReport.state != StreamHealthState.UNAVAILABLE &&
+                (candidate.url != null || candidate.infoHash != null)
+        } ?: return null
+
+        val updatedSession = session.copy(
+            primaryStream = next,
+            failedStreamIds = updatedFailed,
+            initialPositionMs = positionMs.coerceAtLeast(0L),
+            initialAudioOffsetMs = audioOffsetMs
+        )
+        _playerSession.value = updatedSession
+        if (next.isTorrent && !next.isCached) {
+            repository.torrentEngine.startTorrentStream(
+                stream = next,
+                season = updatedSession.season,
+                episode = updatedSession.episode,
+                allowLan = settings.value.allowLanHosts
+            )
+        } else {
+            repository.torrentEngine.stopActiveStream()
+        }
+        return next
     }
 
     fun startPlayback(
@@ -421,28 +784,63 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         episode: Int? = null,
         episodeTitle: String? = null
     ) {
+        healthCheckJob?.cancel()
+        val matchedEp = episodeId?.let { id -> media.episodes.firstOrNull { it.id == id } }
+        val parsedPair = episodeId?.let { id ->
+            Regex(""":(\d+):(\d+)$""").find(id)?.let { m ->
+                m.groupValues[1].toIntOrNull() to m.groupValues[2].toIntOrNull()
+            }
+        }
+        val resolvedSeason = season ?: matchedEp?.season ?: parsedPair?.first
+        val resolvedEpisode = episode ?: matchedEp?.episode ?: parsedPair?.second
+        val resolvedEpTitle = episodeTitle ?: matchedEp?.title
+
         viewModelScope.launch {
             val existingProgress = continueWatching.value.find { it.mediaId == media.id }
             val syncCfg = repository.getAudioSyncConfig(activeProfileId.value, media.id)
             val subtitles = if (primaryStream.isLive) emptyList() else {
-                repository.fetchSubtitlesAcrossProviders(media, episodeId)
+                val fetched = repository.fetchSubtitlesAcrossProviders(media, episodeId)
+                (primaryStream.subtitles + fetched).distinctBy { it.url }
             }
             val activeLang = resolveActiveAudioLanguage()
-            _streamSheet.update { it.copy(isOpen = false) }
-            _playerSession.value = PlayerSession(
+            val sheetStreams = _streamSheet.value.streams
+            val candidates = if (sheetStreams.isNotEmpty()) {
+                (listOf(primaryStream) + sheetStreams.filter {
+                    it.id != primaryStream.id &&
+                        !it.isExternalOnly &&
+                        it.healthReport.state != StreamHealthState.UNAVAILABLE &&
+                        (it.url != null || it.infoHash != null)
+                }).distinctBy { it.id }
+            } else {
+                listOf(primaryStream)
+            }
+            _streamSheet.update { it.copy(isOpen = false, isProbingHealth = false) }
+            val newSession = PlayerSession(
                 media = media,
                 primaryStream = primaryStream,
                 externalAudioStream = externalAudioStream,
+                candidateStreams = candidates,
                 episodeId = episodeId,
-                season = season,
-                episode = episode,
-                episodeTitle = episodeTitle,
+                season = resolvedSeason,
+                episode = resolvedEpisode,
+                episodeTitle = resolvedEpTitle,
                 initialPositionMs = if (existingProgress?.completed == false) existingProgress.positionMs else 0L,
                 initialAudioOffsetMs = syncCfg?.audioOffsetMs ?: existingProgress?.preferredAudioOffsetMs ?: 0L,
                 subtitles = subtitles,
                 preferredAudioLanguage = activeLang,
                 secondaryAudioLanguage = settings.value.secondaryAudioLanguage
             )
+            _playerSession.value = newSession
+            if (primaryStream.isTorrent && !primaryStream.isCached) {
+                repository.torrentEngine.startTorrentStream(
+                    stream = primaryStream,
+                    season = resolvedSeason,
+                    episode = resolvedEpisode,
+                    allowLan = settings.value.allowLanHosts
+                )
+            } else {
+                repository.torrentEngine.stopActiveStream()
+            }
         }
     }
 
@@ -515,7 +913,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         showMessage("Switched to embedded audio tracks")
     }
 
+    fun retryTorrentPlayback() {
+        val session = _playerSession.value ?: return
+        val s = session.primaryStream
+        if (s.isTorrent && !s.isCached) {
+            repository.torrentEngine.startTorrentStream(
+                stream = s,
+                season = session.season,
+                episode = session.episode,
+                allowLan = settings.value.allowLanHosts
+            )
+        }
+    }
+
+    fun selectTorrentFile(fileIndex: Int) {
+        repository.torrentEngine.selectManualFile(fileIndex)
+    }
+
+    fun markTorrentExoPlayerStarted() {
+        repository.torrentEngine.markExoPlayerStarted()
+    }
+
     fun closePlayer() {
+        repository.torrentEngine.stopActiveStream()
         _playerSession.value = null
     }
 
@@ -966,5 +1386,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 showMessage("Device revoked")
             }
         }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        repository.torrentEngine.release()
     }
 }

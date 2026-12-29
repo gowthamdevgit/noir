@@ -30,6 +30,7 @@ import com.company.noir.data.model.SubtitleTrackInfo
 import com.company.noir.data.model.UserProfile
 import com.company.noir.data.model.WatchProgress
 import com.company.noir.data.remote.ApiClients
+import com.company.noir.data.remote.NoirHttpClient
 import com.company.noir.data.remote.firebase.AuthManager
 import com.company.noir.data.remote.firebase.CloudSyncService
 import com.company.noir.data.remote.firebase.RemoteConfigManager
@@ -50,8 +51,41 @@ class NoirRepository(
     val api: ApiClients = ApiClients(),
     val auth: AuthManager = AuthManager(context),
     val cloudSync: CloudSyncService = CloudSyncService(context),
-    val remoteConfig: RemoteConfigManager = RemoteConfigManager(context)
+    val remoteConfig: RemoteConfigManager = RemoteConfigManager(context),
+    val streamHttp: NoirHttpClient = NoirHttpClient()
 ) {
+    val healthChecker = com.company.noir.core.StreamHealthChecker(streamHttp)
+    val tmdb = com.company.noir.data.remote.TmdbClient(streamHttp)
+
+    private val appContext = context.applicationContext
+    val torrentEngine = com.company.noir.core.TorrentStreamEngine(appContext, streamHttp)
+    private val _networkEpochFlow = kotlinx.coroutines.flow.MutableStateFlow(0L)
+    val networkEpochFlow: kotlinx.coroutines.flow.StateFlow<Long> = _networkEpochFlow
+
+    init {
+        registerConnectivityListener()
+    }
+
+    private fun registerConnectivityListener() {
+        runCatching {
+            val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE)
+                as? android.net.ConnectivityManager ?: return
+            val callback = object : android.net.ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: android.net.Network) {
+                    healthChecker.invalidateCache()
+                    torrentEngine.onNetworkReconnected()
+                    _networkEpochFlow.value += 1L
+                }
+
+                override fun onLost(network: android.net.Network) {
+                    healthChecker.invalidateCache()
+                    _networkEpochFlow.value += 1L
+                }
+            }
+            val request = android.net.NetworkRequest.Builder().build()
+            cm.registerNetworkCallback(request, callback)
+        }
+    }
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
@@ -372,6 +406,110 @@ class NoirRepository(
                 }
             }.awaitAll().flatten()
         }
+
+    suspend fun resolveTmdbApiKey(): String {
+        val userKey = prefs.settingsFlow.first().tmdbApiKey.trim()
+        return userKey.ifBlank { com.company.noir.BuildConfig.TMDB_API_KEY }
+    }
+
+    suspend fun enrichMediaDetails(item: MediaItem): MediaItem = coroutineScope {
+        val apiKey = resolveTmdbApiKey()
+        val cinemetaDeferred = async {
+            val imdb = item.imdbId?.takeIf { it.startsWith("tt") }
+                ?: item.id.takeIf { it.startsWith("tt") }?.substringBefore(':')
+            if (imdb == null) {
+                null
+            } else {
+                val stremioType = if (item.type == MediaType.SERIES || item.type == MediaType.ANIME) "series" else "movie"
+                val cinemeta = BuiltinExtensions.ALL_EXTENSIONS.firstOrNull { it.id == "com.linvo.cinemeta" }
+                    ?: return@async null
+                runCatching { api.fetchStremioMeta(cinemeta, stremioType, imdb) }.getOrNull()
+            }
+        }
+        val tmdbDeferred = async {
+            runCatching { tmdb.enrichMedia(item, apiKey) }.getOrElse { item }
+        }
+
+        val cinemetaMeta = cinemetaDeferred.await()
+        val tmdbMeta = tmdbDeferred.await()
+
+        val base = if (cinemetaMeta != null) {
+            tmdbMeta.copy(
+                ratings = tmdbMeta.ratings.copy(
+                    imdb = cinemetaMeta.ratings.imdb ?: tmdbMeta.ratings.imdb ?: item.ratings.imdb
+                ),
+                posterUrl = tmdbMeta.posterUrl ?: cinemetaMeta.posterUrl,
+                backdropUrl = tmdbMeta.backdropUrl ?: cinemetaMeta.backdropUrl,
+                logoUrl = tmdbMeta.logoUrl ?: cinemetaMeta.logoUrl,
+                overview = tmdbMeta.overview.ifBlank { cinemetaMeta.overview },
+                genres = tmdbMeta.genres.ifEmpty { cinemetaMeta.genres },
+                runtimeMinutes = tmdbMeta.runtimeMinutes ?: cinemetaMeta.runtimeMinutes,
+                episodes = mergeEpisodes(tmdbMeta.episodes, cinemetaMeta.episodes, cinemetaMeta.imdbId ?: tmdbMeta.imdbId)
+            )
+        } else {
+            val imdb = tmdbMeta.imdbId ?: item.imdbId
+            if (imdb != null && imdb.startsWith("tt")) {
+                tmdbMeta.copy(episodes = mergeEpisodes(tmdbMeta.episodes, item.episodes, imdb))
+            } else {
+                tmdbMeta
+            }
+        }
+        base
+    }
+
+    suspend fun fetchTmdbSeasonEpisodes(media: MediaItem, seasonNumber: Int): List<com.company.noir.data.model.EpisodeItem> {
+        val apiKey = resolveTmdbApiKey()
+        if (apiKey.isBlank()) return emptyList()
+        val resolved = tmdb.resolveTmdbIdentity(media, apiKey) ?: return emptyList()
+        val episodes = tmdb.fetchSeasonEpisodes(resolved.first, seasonNumber, apiKey)
+        val imdb = media.imdbId?.takeIf { it.startsWith("tt") }
+            ?: media.id.takeIf { it.startsWith("tt") }?.substringBefore(':')
+        val existingForSeason = media.episodes.filter { it.season == seasonNumber }.associateBy { it.episode }
+        return episodes.map { ep ->
+            val existing = existingForSeason[ep.episode]
+            ep.copy(
+                id = existing?.id ?: if (imdb != null) "$imdb:${ep.season}:${ep.episode}" else ep.id,
+                thumbnailUrl = ep.thumbnailUrl ?: existing?.thumbnailUrl,
+                overview = ep.overview.ifBlank { existing?.overview.orEmpty() },
+                runtimeMinutes = ep.runtimeMinutes ?: existing?.runtimeMinutes
+            )
+        }
+    }
+
+    suspend fun fetchPersonDetails(personId: Int): com.company.noir.data.model.PersonDetails? {
+        val apiKey = resolveTmdbApiKey()
+        if (apiKey.isBlank()) return null
+        return tmdb.fetchPersonDetails(personId, apiKey)
+    }
+
+    private fun mergeEpisodes(
+        tmdbEpisodes: List<com.company.noir.data.model.EpisodeItem>,
+        stremioEpisodes: List<com.company.noir.data.model.EpisodeItem>,
+        imdbId: String?
+    ): List<com.company.noir.data.model.EpisodeItem> {
+        if (tmdbEpisodes.isEmpty()) return stremioEpisodes
+        if (stremioEpisodes.isEmpty()) {
+            return if (imdbId != null && imdbId.startsWith("tt")) {
+                tmdbEpisodes.map { ep -> ep.copy(id = "$imdbId:${ep.season}:${ep.episode}") }
+            } else {
+                tmdbEpisodes
+            }
+        }
+        val stremioByKey = stremioEpisodes.associateBy { it.season to it.episode }
+        val merged = tmdbEpisodes.map { ep ->
+            val match = stremioByKey[ep.season to ep.episode]
+            ep.copy(
+                id = match?.id ?: if (imdbId != null && imdbId.startsWith("tt")) "$imdbId:${ep.season}:${ep.episode}" else ep.id,
+                thumbnailUrl = ep.thumbnailUrl ?: match?.thumbnailUrl,
+                overview = ep.overview.ifBlank { match?.overview.orEmpty() },
+                runtimeMinutes = ep.runtimeMinutes ?: match?.runtimeMinutes,
+                released = ep.released ?: match?.released
+            )
+        }
+        val seenKeys = merged.mapTo(HashSet()) { it.season to it.episode }
+        val extras = stremioEpisodes.filter { (it.season to it.episode) !in seenKeys }
+        return (merged + extras).sortedWith(compareBy({ it.season }, { it.episode }))
+    }
 
     suspend fun refreshM3uPlaylist(playlist: LiveTvPlaylist): Int {
         val allowLan = prefs.settingsFlow.first().allowLanHosts

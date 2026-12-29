@@ -416,7 +416,7 @@ class ApiClients(
         val runtime = obj.str("runtime")?.let { Regex("""(\d+)""").find(it)?.groupValues?.getOrNull(1)?.toIntOrNull() }
         val imdbRating = obj.str("imdbRating")?.toDoubleOrNull()
         val cast = obj["cast"]?.jsonArray?.mapIndexedNotNull { idx, elem ->
-            elem.jsonPrimitive.contentOrNull?.let { CastMember("cast_$idx", it) }
+            elem.jsonPrimitive.contentOrNull?.let { CastMember(id = "cast_$idx", name = it) }
         }.orEmpty()
         val episodes = obj["videos"]?.jsonArray?.mapNotNull { elem ->
             val v = elem as? JsonObject ?: return@mapNotNull null
@@ -480,6 +480,7 @@ class ApiClients(
             url?.contains(".mpd", ignoreCase = true) == true -> StreamFormat.DASH
             url?.contains(".mp4", ignoreCase = true) == true -> StreamFormat.MP4
             url?.contains(".mkv", ignoreCase = true) == true -> StreamFormat.MKV
+            url?.contains(".webm", ignoreCase = true) == true -> StreamFormat.WEBM
             url != null -> StreamFormat.DIRECT
             else -> StreamFormat.UNKNOWN
         }
@@ -491,16 +492,43 @@ class ApiClients(
         val isCached = rawName.contains("⚡") || rawName.contains("[RD+]", true) ||
             rawName.contains("[TB+]", true) || rawName.contains("[AD+]", true) ||
             rawName.contains("[PM+]", true) || rawName.contains("cached", true)
+        val trackers = obj["sources"]?.jsonArray.orEmpty()
+            .mapNotNull { it.jsonPrimitive.contentOrNull?.removePrefix("tracker:")?.trim() }
+            .filter {
+                it.startsWith("udp://", true) || it.startsWith("http://", true) || it.startsWith("https://", true)
+            }
+            .distinct()
+        val inlineSubs = obj["subtitles"]?.jsonArray.orEmpty().mapIndexedNotNull { subIdx, subElem ->
+            val subObj = subElem as? JsonObject ?: return@mapIndexedNotNull null
+            val subUrl = subObj.str("url")?.takeIf { it.isNotBlank() } ?: return@mapIndexedNotNull null
+            val subLang = subObj.str("lang") ?: "en"
+            SubtitleTrackInfo(
+                id = subObj.str("id") ?: "${extension.id}_sub_${index}_$subIdx",
+                url = subUrl,
+                lang = subLang,
+                label = subObj.str("label") ?: subLang.uppercase(),
+                provider = extension.name,
+                isEmbedded = false
+            )
+        }
+        val parsedLanguages = extractStreamLanguages(combined, detection.hasTamil)
+        val isMultiAudio = detection.reasons.any { it.contains("Multi", ignoreCase = true) } ||
+            parsedLanguages.size >= 2 ||
+            Regex("""\b(multi[- ]?audio|dual[- ]?audio|multi[- ]?lang|hin[- ._]?tam|tam[- ._]?tel|tam[- ._]?eng)\b""", RegexOption.IGNORE_CASE)
+                .containsMatchIn(combined)
+        val audioChannels = Regex("""\b(7\.1|5\.1|2\.0)\b""").find(combined)?.groupValues?.get(1)
 
         return StreamSource(
             id = "${extension.id}_s_${index}_${(url ?: infoHash ?: externalUrl).hashCode()}",
             providerId = extension.id,
             providerName = rawName.lineSequence().firstOrNull()?.takeIf { it.isNotBlank() } ?: extension.name,
+            providerLogoUrl = extension.iconUrl,
             title = rawTitle.ifBlank { rawName.ifBlank { extension.name } },
             description = rawName,
             url = url ?: externalUrl,
             infoHash = infoHash,
             fileIdx = obj["fileIdx"]?.jsonPrimitive?.intOrNull,
+            trackers = trackers,
             format = format,
             resolution = when {
                 height >= 2160 -> "4K"
@@ -513,6 +541,9 @@ class ApiClients(
             codec = Ranking.parseCodec(combined),
             hdrTag = Ranking.parseHdrTag(combined),
             audioCodec = Ranking.parseAudioCodec(combined),
+            audioChannels = audioChannels,
+            languages = parsedLanguages,
+            isMultiAudio = isMultiAudio,
             hasTamilAudio = detection.hasTamil,
             tamilConfidence = detection.confidence,
             audioState = detection.state,
@@ -523,8 +554,32 @@ class ApiClients(
             isDirectPlayable = url != null && !isTorrent && !isExternalOnly,
             isExternalOnly = isExternalOnly,
             isTorrent = isTorrent,
-            headers = headers
+            headers = headers,
+            subtitles = inlineSubs
         )
+    }
+
+    private fun extractStreamLanguages(text: String, hasTamil: Boolean): List<String> {
+        val known = listOf(
+            "Tamil" to Regex("""\b(tamil|tam|தமிழ்)\b""", RegexOption.IGNORE_CASE),
+            "English" to Regex("""\b(english|eng)\b""", RegexOption.IGNORE_CASE),
+            "Hindi" to Regex("""\b(hindi|hin)\b""", RegexOption.IGNORE_CASE),
+            "Telugu" to Regex("""\b(telugu|tel)\b""", RegexOption.IGNORE_CASE),
+            "Malayalam" to Regex("""\b(malayalam|mal)\b""", RegexOption.IGNORE_CASE),
+            "Kannada" to Regex("""\b(kannada|kan)\b""", RegexOption.IGNORE_CASE),
+            "Japanese" to Regex("""\b(japanese|jpn|jap)\b""", RegexOption.IGNORE_CASE),
+            "Korean" to Regex("""\b(korean|kor)\b""", RegexOption.IGNORE_CASE),
+            "Spanish" to Regex("""\b(spanish|esp|spa)\b""", RegexOption.IGNORE_CASE),
+            "French" to Regex("""\b(french|fre|fra)\b""", RegexOption.IGNORE_CASE)
+        )
+        val found = mutableListOf<String>()
+        if (hasTamil) found.add("Tamil")
+        for ((label, regex) in known) {
+            if (regex.containsMatchIn(text) && !found.contains(label)) {
+                found.add(label)
+            }
+        }
+        return found
     }
 
     private fun parseAniListItem(obj: JsonObject): MediaItem? {

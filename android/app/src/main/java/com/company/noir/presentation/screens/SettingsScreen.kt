@@ -23,6 +23,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DataSaverOn
 import androidx.compose.material.icons.filled.GraphicEq
@@ -173,6 +174,14 @@ fun SettingsScreen(
                 title = "Auto-play Next Episode",
                 checked = settings.autoPlayNextEpisode,
                 onCheckedChange = { v -> viewModel.updateSettings { it.copy(autoPlayNextEpisode = v) } }
+            )
+            NoirCardDivider()
+            NoirSwitchRow(
+                leadingIcon = Icons.Default.Autorenew,
+                title = "Auto-Fallback on Stream Failure",
+                subtitle = "Automatically switch compatible source while keeping position",
+                checked = settings.autoFallbackOnError,
+                onCheckedChange = { v -> viewModel.updateSettings { it.copy(autoFallbackOnError = v) } }
             )
         }
 

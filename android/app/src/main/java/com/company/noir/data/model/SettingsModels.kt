@@ -106,6 +106,7 @@ data class AppSettings(
     val preferredSubtitleLanguage: String = "English",
     val prioritizeTamilAudio: Boolean = true,
     val autoPlayNextEpisode: Boolean = true,
+    val autoFallbackOnError: Boolean = true,
     val defaultQuality: String = "Auto",
     val bufferProfile: BufferProfile = BufferProfile.BALANCED,
     val hardwareDecoding: Boolean = true,

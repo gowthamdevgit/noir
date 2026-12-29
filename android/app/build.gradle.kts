@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -12,6 +14,19 @@ if (file("google-services.json").exists()) {
     apply(plugin = "com.google.firebase.crashlytics")
 }
 
+val localProps = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.exists()) {
+        file.inputStream().use { load(it) }
+    }
+}
+val resolvedTmdbKey = (
+    localProps.getProperty("TMDB_API_KEY")
+        ?: (project.findProperty("TMDB_API_KEY") as? String)
+        ?: System.getenv("TMDB_API_KEY")
+        ?: ""
+).trim().replace("\"", "\\\"")
+
 android {
     namespace = "com.company.noir"
     compileSdk = 35
@@ -23,6 +38,7 @@ android {
         versionCode = 1
         versionName = "1.0.0"
 
+        buildConfigField("String", "TMDB_API_KEY", "\"$resolvedTmdbKey\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true
@@ -118,6 +134,12 @@ dependencies {
     implementation(libs.androidx.credentials)
     implementation(libs.androidx.credentials.play.services)
     implementation(libs.google.identity.googleid)
+
+    implementation(libs.libtorrent4j.core)
+    implementation(libs.libtorrent4j.arm64)
+    implementation(libs.libtorrent4j.arm)
+    implementation(libs.libtorrent4j.x8664)
+    implementation(libs.libtorrent4j.x86)
 
     testImplementation(libs.junit)
     testImplementation(libs.mockk)

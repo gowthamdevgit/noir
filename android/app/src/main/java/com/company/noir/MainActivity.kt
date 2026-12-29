@@ -45,6 +45,7 @@ import com.company.noir.data.model.StreamSource
 import com.company.noir.presentation.components.FloatingBottomNavBar
 import com.company.noir.presentation.components.StreamSelectionSheet
 import com.company.noir.presentation.navigation.NoirRoutes
+import com.company.noir.presentation.screens.ActorDetailsScreen
 import com.company.noir.presentation.screens.AnimeScreen
 import com.company.noir.presentation.screens.AuthScreen
 import com.company.noir.presentation.screens.CloudSyncScreen
@@ -201,7 +202,21 @@ private fun NoirAppRoot(viewModel: MainViewModel) {
                 DetailsScreen(
                     viewModel = viewModel,
                     onBack = { navController.popBackStack() },
-                    onOpenStreams = { item, epId -> viewModel.openStreamSheet(item, epId) }
+                    onOpenStreams = { item, epId -> viewModel.openStreamSheet(item, epId) },
+                    onOpenPerson = { personId ->
+                        viewModel.openPerson(personId)
+                        navController.navigate(NoirRoutes.ACTOR_DETAILS)
+                    }
+                )
+            }
+            composable(NoirRoutes.ACTOR_DETAILS) {
+                ActorDetailsScreen(
+                    viewModel = viewModel,
+                    onBack = { navController.popBackStack() },
+                    onOpenCredit = { credit ->
+                        viewModel.openCreditDetails(credit)
+                        navController.navigate(NoirRoutes.DETAILS)
+                    }
                 )
             }
             composable(NoirRoutes.PLAYER) {
@@ -308,6 +323,8 @@ private fun NoirAppRoot(viewModel: MainViewModel) {
             onSortChange = { viewModel.updateStreamSort(it) },
             onFilterChange = { viewModel.updateStreamFilter(it) },
             onProbeHealth = { viewModel.probeStreamHealth(it) },
+            onRefreshHealth = { viewModel.refreshStreamHealth() },
+            onUserInteracted = { viewModel.markUserInteractedInStreamSheet() },
             onPlayStream = { stream ->
                 val media = streamSheetState.media ?: return@StreamSelectionSheet
                 viewModel.startPlayback(
