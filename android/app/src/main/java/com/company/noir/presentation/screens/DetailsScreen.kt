@@ -554,9 +554,10 @@ fun DetailsScreen(
                         }
                     }
 
-                    if (isResumable && activeProgress != null && activeProgress.durationMs > 0L) {
+                    if (isResumable && (activeProgress?.durationMs ?: 0L) > 0L) {
+                        val totalDur = activeProgress!!.durationMs
                         LinearProgressIndicator(
-                            progress = { (activeProgress.positionMs.toFloat() / activeProgress.durationMs).coerceIn(0f, 1f) },
+                            progress = { (activeProgress.positionMs.toFloat() / totalDur).coerceIn(0f, 1f) },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(3.dp)

@@ -56,9 +56,11 @@ object TorrentFileSelector {
             if (season != null && episode != null) {
                 if (matchesSeasonEpisode(entry.path, season, episode)) {
                     score += 1200
-                } else if (episode != null && matchesEpisodeOnly(entry.path, episode)) {
+                } else if (matchesEpisodeOnly(entry.path, episode)) {
                     score += 350
                 }
+            } else if (episode != null && matchesEpisodeOnly(entry.path, episode)) {
+                score += 350
             }
             if (isSmallExtra) {
                 score -= 2000

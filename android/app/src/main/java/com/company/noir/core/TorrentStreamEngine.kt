@@ -358,21 +358,21 @@ class TorrentStreamEngine(
 
             // Determine .torrent URL vs magnet/infoHash
             val rawUrl = stream.url?.trim()
-            val isDotTorrentUrl = rawUrl != null &&
-                (rawUrl.startsWith("http://", true) || rawUrl.startsWith("https://", true)) &&
-                !rawUrl.startsWith("magnet:", true)
+            val dotTorrentUrl = rawUrl?.takeIf {
+                it.startsWith("http://", true) || it.startsWith("https://", true)
+            }
 
             val saveDir: File
             var torrentInfo: TorrentInfo? = null
             var normalizedHexHash: String? = null
             var magnetToLoad: String? = null
 
-            if (isDotTorrentUrl && rawUrl != null) {
+            if (dotTorrentUrl != null) {
                 _state.value = _state.value.copy(
                     phase = TorrentPhase.FETCHING_METADATA,
                     statusMessage = "Downloading .torrent file..."
                 )
-                val downloaded = downloadTorrentFileBytes(rawUrl, stream.headers, allowLan)
+                val downloaded = downloadTorrentFileBytes(dotTorrentUrl, stream.headers, allowLan)
                 if (downloaded == null) {
                     emitError(
                         TorrentErrorKind.METADATA_FAILED,
