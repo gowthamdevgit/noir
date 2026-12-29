@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -26,11 +25,11 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -48,16 +47,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.company.noir.data.model.LiveTvChannel
+import com.company.noir.presentation.components.GlassIconButton
 import com.company.noir.presentation.components.MediaBadge
 import com.company.noir.presentation.components.NoirEmptyState
+import com.company.noir.presentation.components.NoirPulsingDot
+import com.company.noir.presentation.components.NoirSegmentedTabs
+import com.company.noir.presentation.components.NoirTopBar
 import com.company.noir.presentation.components.TamilAudioBadge
 import com.company.noir.presentation.theme.LocalNoirAccent
 import com.company.noir.presentation.theme.NoirColors
+import com.company.noir.presentation.theme.noirCardSurface
 import com.company.noir.presentation.viewmodel.MainViewModel
 
 @Composable
@@ -86,28 +91,24 @@ fun LiveHubScreen(
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("Live TV & Sports", style = MaterialTheme.typography.displaySmall)
-            Row {
-                IconButton(onClick = { playlists.forEach { viewModel.refreshPlaylist(it) } }) {
-                    Icon(Icons.Default.Refresh, contentDescription = "Refresh playlists")
-                }
-                IconButton(onClick = { showAddDialog = true }) {
-                    Icon(Icons.Default.Add, contentDescription = "Add M3U playlist")
-                }
+    Column(modifier = Modifier.fillMaxSize()) {
+        NoirTopBar(
+            title = "Live TV & Sports",
+            subtitle = "${channels.size} channels · ${playlists.size} playlists",
+            actions = {
+                GlassIconButton(
+                    icon = Icons.Default.Refresh,
+                    contentDescription = "Refresh playlists",
+                    onClick = { playlists.forEach { viewModel.refreshPlaylist(it) } }
+                )
+                GlassIconButton(
+                    icon = Icons.Default.Add,
+                    contentDescription = "Add M3U playlist",
+                    tint = accent,
+                    onClick = { showAddDialog = true }
+                )
             }
-        }
+        )
 
         // Playlist chips
         Row(
@@ -120,63 +121,66 @@ fun LiveHubScreen(
             playlists.forEach { pl ->
                 Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .background(NoirColors.Card)
-                        .border(0.5.dp, NoirColors.Border, RoundedCornerShape(10.dp))
+                        .border(0.75.dp, NoirColors.BorderSubtle, RoundedCornerShape(12.dp))
                         .clickable { viewModel.refreshPlaylist(pl) }
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("${pl.name} (${pl.channelCount})", style = MaterialTheme.typography.bodySmall, color = Color.White)
+                    NoirPulsingDot(
+                        color = if (pl.channelCount > 0) NoirColors.Success else NoirColors.TextTertiary,
+                        size = 6.dp
+                    )
+                    Spacer(Modifier.width(7.dp))
+                    Text(
+                        text = "${pl.name} · ${pl.channelCount}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White,
+                        fontWeight = FontWeight.Medium
+                    )
                 }
             }
         }
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            listOf("All", "Tamil", "Sports", "Favorites", "News").forEach { tab ->
-                FilterChip(
-                    selected = selectedTab == tab,
-                    onClick = { selectedTab = tab },
-                    label = { Text(tab, fontSize = 12.sp) }
-                )
-            }
-        }
+        Spacer(Modifier.height(10.dp))
+
+        NoirSegmentedTabs(
+            tabs = listOf("All", "Tamil", "Sports", "Favorites", "News"),
+            selectedTab = selectedTab,
+            onSelect = { selectedTab = it }
+        )
+
+        Spacer(Modifier.height(8.dp))
 
         if (filtered.isEmpty()) {
             NoirEmptyState(
                 title = "No live channels loaded",
-                subtitle = "Tap refresh to fetch channels from your built-in Tamil & Sports iptv-org playlists.",
+                subtitle = "Tap Load Playlists to fetch live channels from your built-in Tamil & Sports iptv-org streams.",
                 icon = Icons.Default.LiveTv,
                 actionLabel = "Load Playlists",
                 onAction = { playlists.forEach { viewModel.refreshPlaylist(it) } }
             )
         } else {
             LazyColumn(
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 100.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 112.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(filtered, key = { it.id }) { ch ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(NoirColors.Card)
-                            .border(0.5.dp, NoirColors.Border, RoundedCornerShape(12.dp))
+                            .noirCardSurface(shape = RoundedCornerShape(16.dp))
                             .clickable { onPlayChannel(ch) }
                             .padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(52.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(NoirColors.Elevated),
+                                .size(56.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(NoirColors.Elevated)
+                                .border(0.6.dp, NoirColors.BorderSubtle, RoundedCornerShape(12.dp)),
                             contentAlignment = Alignment.Center
                         ) {
                             if (!ch.logoUrl.isNullOrBlank()) {
@@ -184,7 +188,7 @@ fun LiveHubScreen(
                                     model = ch.logoUrl,
                                     contentDescription = ch.name,
                                     contentScale = ContentScale.Fit,
-                                    modifier = Modifier.fillMaxSize().padding(4.dp)
+                                    modifier = Modifier.fillMaxSize().padding(6.dp)
                                 )
                             } else {
                                 Icon(Icons.Default.LiveTv, contentDescription = null, tint = NoirColors.TextTertiary)
@@ -192,17 +196,44 @@ fun LiveHubScreen(
                         }
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(
-                                text = ch.name,
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = ch.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(accent.copy(alpha = 0.16f))
+                                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    NoirPulsingDot(color = accent, size = 5.dp)
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("LIVE", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = accent)
+                                }
+                            }
+                            Spacer(Modifier.height(5.dp))
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
                                 if (ch.isTamil) TamilAudioBadge()
-                                if (ch.isSports) MediaBadge("SPORTS", color = Color(0x33F59E0B), textColor = NoirColors.Warning)
-                                MediaBadge(ch.group)
+                                if (ch.isSports) {
+                                    MediaBadge(
+                                        text = "SPORTS",
+                                        color = Color(0x33F59E0B),
+                                        textColor = NoirColors.Warning,
+                                        borderColor = Color(0x55F59E0B)
+                                    )
+                                }
+                                if (ch.group.isNotBlank()) MediaBadge(ch.group)
                             }
                         }
                         IconButton(onClick = { viewModel.toggleChannelFavorite(ch) }) {
@@ -212,6 +243,12 @@ fun LiveHubScreen(
                                 tint = if (ch.isFavorite) accent else NoirColors.TextTertiary
                             )
                         }
+                        Icon(
+                            imageVector = Icons.Default.PlayArrow,
+                            contentDescription = "Play channel",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
                 }
             }

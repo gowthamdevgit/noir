@@ -67,7 +67,9 @@ data class PlayerSession(
     val episodeTitle: String? = null,
     val initialPositionMs: Long = 0L,
     val initialAudioOffsetMs: Long = 0L,
-    val subtitles: List<SubtitleTrackInfo> = emptyList()
+    val subtitles: List<SubtitleTrackInfo> = emptyList(),
+    val preferredAudioLanguage: String = "Tamil",
+    val secondaryAudioLanguage: String = "English"
 )
 
 data class StreamSheetState(
@@ -340,16 +342,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun resolveActiveAudioLanguage(): String {
+        val profileLang = profiles.value
+            .find { it.id == activeProfileId.value }
+            ?.preferredLanguage
+            ?.takeIf { it.isNotBlank() }
+        return (profileLang ?: settings.value.preferredAudioLanguage).ifBlank { "Tamil" }
+    }
+
     fun openStreamSheet(media: MediaItem, episodeId: String? = null) {
         _streamSheet.value = StreamSheetState(isOpen = true, media = media, episodeId = episodeId, isLoading = true)
         viewModelScope.launch {
+            val activeLang = resolveActiveAudioLanguage()
             val (streams, statuses) = repository.fetchStreamsAcrossProviders(media, episodeId)
             val ranked = SmartSourceRanker.rankStreams(
                 streams,
                 sortMode = _streamSheet.value.sortMode,
                 prefs = SmartRankPreferences(
-                    preferredLanguage = settings.value.preferredAudioLanguage,
-                    prioritizeTamil = settings.value.prioritizeTamilAudio
+                    preferredLanguage = activeLang,
+                    prioritizeTamil = activeLang.equals("Tamil", true) || settings.value.prioritizeTamilAudio
                 )
             )
             _streamSheet.update {
@@ -368,13 +379,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateStreamSort(mode: StreamSortMode) {
+        val activeLang = resolveActiveAudioLanguage()
         _streamSheet.update { state ->
             val ranked = SmartSourceRanker.rankStreams(
                 state.streams,
                 sortMode = mode,
                 prefs = SmartRankPreferences(
-                    preferredLanguage = settings.value.preferredAudioLanguage,
-                    prioritizeTamil = settings.value.prioritizeTamilAudio
+                    preferredLanguage = activeLang,
+                    prioritizeTamil = activeLang.equals("Tamil", true) || settings.value.prioritizeTamilAudio
                 )
             )
             state.copy(sortMode = mode, streams = ranked)
@@ -415,6 +427,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val subtitles = if (primaryStream.isLive) emptyList() else {
                 repository.fetchSubtitlesAcrossProviders(media, episodeId)
             }
+            val activeLang = resolveActiveAudioLanguage()
             _streamSheet.update { it.copy(isOpen = false) }
             _playerSession.value = PlayerSession(
                 media = media,
@@ -426,7 +439,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 episodeTitle = episodeTitle,
                 initialPositionMs = if (existingProgress?.completed == false) existingProgress.positionMs else 0L,
                 initialAudioOffsetMs = syncCfg?.audioOffsetMs ?: existingProgress?.preferredAudioOffsetMs ?: 0L,
-                subtitles = subtitles
+                subtitles = subtitles,
+                preferredAudioLanguage = activeLang,
+                secondaryAudioLanguage = settings.value.secondaryAudioLanguage
             )
         }
     }
@@ -493,6 +508,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 AudioSyncConfig(mediaId = mediaId, audioOffsetMs = offsetMs, languageLabel = languageLabel)
             )
         }
+    }
+
+    fun clearExternalAudioFromSession() {
+        _playerSession.update { it?.copy(externalAudioStream = null) }
+        showMessage("Switched to embedded audio tracks")
     }
 
     fun closePlayer() {
@@ -668,19 +688,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectProfile(profile: UserProfile) {
         viewModelScope.launch {
+            val lang = profile.preferredLanguage.ifBlank { "Tamil" }
             repository.prefs.setActiveProfileId(profile.id)
-            showMessage("Switched to ${profile.name}")
+            updateSettings {
+                it.copy(
+                    preferredAudioLanguage = lang,
+                    prioritizeTamilAudio = lang.equals("Tamil", ignoreCase = true)
+                )
+            }
+            showMessage("Switched to ${profile.name} ($lang)")
         }
     }
 
-    fun addProfile(name: String, avatarHex: String, isKids: Boolean, pin: String?) {
+    fun addProfile(
+        name: String,
+        avatarHex: String,
+        isKids: Boolean,
+        pin: String?,
+        preferredLanguage: String = "Tamil"
+    ) {
         viewModelScope.launch {
+            val cleanLang = preferredLanguage.ifBlank { "Tamil" }
             val p = UserProfile(
                 id = "prof_${System.currentTimeMillis()}",
                 name = name.trim().ifBlank { "Member" },
                 avatarColorHex = avatarHex,
                 avatarInitials = name.trim().take(1).uppercase().ifBlank { "N" },
                 isKids = isKids,
+                preferredLanguage = cleanLang,
                 pinHash = pin?.takeIf { it.isNotBlank() }?.let { SyncHelpers.hashProfilePin(it) },
                 createdAtEpochMs = System.currentTimeMillis(),
                 updatedAtEpochMs = System.currentTimeMillis()
@@ -695,6 +730,63 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             showMessage("Profile created")
         }
+    }
+
+    fun updateProfile(
+        profileId: String,
+        name: String,
+        avatarHex: String,
+        isKids: Boolean,
+        preferredLanguage: String
+    ) {
+        viewModelScope.launch {
+            val cleanLang = preferredLanguage.ifBlank { "Tamil" }
+            val cleanName = name.trim().ifBlank { "Member" }
+            val updated = profiles.value.map { existing ->
+                if (existing.id == profileId) {
+                    existing.copy(
+                        name = cleanName,
+                        avatarColorHex = avatarHex,
+                        avatarInitials = cleanName.take(1).uppercase().ifBlank { "N" },
+                        isKids = isKids,
+                        preferredLanguage = cleanLang,
+                        updatedAtEpochMs = System.currentTimeMillis()
+                    )
+                } else existing
+            }
+            repository.prefs.saveProfiles(updated)
+            val target = updated.find { it.id == profileId }
+            if (profileId == activeProfileId.value) {
+                updateSettings {
+                    it.copy(
+                        preferredAudioLanguage = cleanLang,
+                        prioritizeTamilAudio = cleanLang.equals("Tamil", ignoreCase = true)
+                    )
+                }
+            }
+            if (target != null) {
+                currentUser.value?.takeIf { it.isEmailVerified }?.let { user ->
+                    runCatching {
+                        repository.cloudSync.ensureUserAndDefaultProfile(user, updated.first())
+                        repository.cloudSync.upsertProfile(user.uid, target)
+                    }
+                }
+            }
+            showMessage("Profile updated")
+        }
+    }
+
+    fun updateActiveProfileLanguage(language: String) {
+        val cleanLang = language.ifBlank { "Tamil" }
+        val currentId = activeProfileId.value
+        val active = profiles.value.find { it.id == currentId } ?: UserProfile(id = currentId)
+        updateProfile(
+            profileId = active.id,
+            name = active.name,
+            avatarHex = active.avatarColorHex,
+            isKids = active.isKids,
+            preferredLanguage = cleanLang
+        )
     }
 
     fun signInEmail(email: String, password: String, onSuccess: () -> Unit) {
