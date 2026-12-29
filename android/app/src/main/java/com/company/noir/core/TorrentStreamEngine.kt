@@ -544,7 +544,7 @@ class TorrentStreamEngine(
         ti: TorrentInfo,
         saveDir: File,
         candidate: TorrentVideoCandidate
-    ) = coroutineScope@{
+    ) {
         // Ignore every file except selected video
         val filePrios = Array(ti.numFiles()) { idx ->
             if (idx == candidate.fileIndex) Priority.DEFAULT else Priority.IGNORE
@@ -605,7 +605,7 @@ class TorrentStreamEngine(
         } catch (e: Throwable) {
             Log.e(TAG_ERROR, "Local HTTP server bind failure", e)
             emitError(TorrentErrorKind.LOCAL_SERVER_FAILED, "Local streaming server failed to bind loopback port.")
-            return@coroutineScope
+            return
         }
 
         // Wait until head startup buffer pieces (+ brief check for tail) are downloaded on disk
@@ -624,7 +624,7 @@ class TorrentStreamEngine(
             val err = st.errorCode()
             if (err != null && err.isError) {
                 emitError(TorrentErrorKind.NETWORK_INTERRUPTED, "Torrent error: ${err.message}")
-                return@coroutineScope
+                return
             }
 
             val peers = st.numPeers()
@@ -686,11 +686,11 @@ class TorrentStreamEngine(
                         val kind = if (peers == 0 && seeds == 0) TorrentErrorKind.NO_PEERS else TorrentErrorKind.SOURCE_TIMED_OUT
                         val msg = if (peers == 0) "No peers available for this torrent." else "Timed out downloading initial buffer ($peers peers)."
                         emitError(kind, msg)
-                        return@coroutineScope
+                        return
                     }
                     if (noDataElapsedMs > 30_000L && peers == 0) {
                         emitError(TorrentErrorKind.NO_PEERS, "No peers connected after tracker/DHT lookup.")
-                        return@coroutineScope
+                        return
                     }
 
                     val msg = when {
