@@ -106,6 +106,23 @@ fun CloudSyncScreen(
                     colors = ButtonDefaults.buttonColors(containerColor = accent),
                     modifier = Modifier.fillMaxWidth()
                 ) { Text("Sign In to Sync") }
+            } else if (user?.isEmailVerified == false) {
+                Text(
+                    text = "Verify your email (${user?.email.orEmpty()}) to unlock cloud writes.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = NoirColors.Warning
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = { viewModel.refreshEmailVerification() },
+                        colors = ButtonDefaults.buttonColors(containerColor = accent),
+                        modifier = Modifier.weight(1f)
+                    ) { Text("I Verified") }
+                    OutlinedButton(
+                        onClick = { viewModel.resendEmailVerification() },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Resend", color = Color.White) }
+                }
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(

@@ -13,6 +13,16 @@ class SyncHelpersTest {
     @Test
     fun sanitizesFirestoreDocIds() {
         assertEquals("tt12345_s1_e2", SyncHelpers.sanitizeDocId("tt12345/s1/e2"))
+        assertEquals("user_example_com", SyncHelpers.sanitizeDocId("user@example.com"))
+    }
+
+    @Test
+    fun mapsMediaAndAddonTypesToRulesSchema() {
+        assertEquals("movie", SyncHelpers.mediaTypeToWire(MediaType.MOVIE))
+        assertEquals("tv", SyncHelpers.mediaTypeToWire(MediaType.LIVE))
+        assertEquals(MediaType.SERIES, SyncHelpers.mediaTypeFromWire("series"))
+        assertEquals("ta", SyncHelpers.languageToCode("Tamil"))
+        assertEquals("Tamil", SyncHelpers.languageCodeToLabel("ta"))
     }
 
     @Test

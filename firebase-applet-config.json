@@ -1,12 +1,12 @@
 {
-  "projectId": "forward-signer-zdrm3",
-  "appId": "1:443973268507:web:9ecf71eebe84492f0b34be",
-  "apiKey": "AIzaSyCzeX1RxNhnhXqegR-sIzj9GoDqQMZFwS4",
-  "authDomain": "forward-signer-zdrm3.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-noir-4251d860-0ecc-441c-8cb5-5a31fdaee99a",
-  "storageBucket": "forward-signer-zdrm3.firebasestorage.app",
-  "messagingSenderId": "443973268507",
-  "measurementId": "",
-  "oAuthClientId": "443973268507-1klsq5e2ak5aefa4l2145j485mjlt82q.apps.googleusercontent.com",
+  "projectId": "noir-614f2",
+  "appId": "1:778862437146:web:c91d005dc8086f66fd82a3",
+  "apiKey": "AIzaSyBCmm3j21pzLIoARyQrgvfScI53xoxNX20",
+  "authDomain": "noir-614f2.firebaseapp.com",
+  "firestoreDatabaseId": "(default)",
+  "storageBucket": "noir-614f2.firebasestorage.app",
+  "messagingSenderId": "778862437146",
+  "measurementId": "G-LNCBNJ0FNH",
+  "oAuthClientId": "778862437146-v444pgegsptr2qfokdvn7j9kvq3ndg5l.apps.googleusercontent.com",
   "recaptchaSiteKey": ""
 }

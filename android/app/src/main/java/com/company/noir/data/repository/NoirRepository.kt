@@ -145,10 +145,10 @@ class NoirRepository(
 
     suspend fun upsertExtension(ext: ExtensionItem) {
         db.extensionDao().upsert(ext.toEntity())
-        val uid = auth.currentUser?.uid
+        val user = auth.currentUser
         val settings = prefs.settingsFlow.first()
-        if (uid != null && settings.cloudSyncEnabled && settings.syncAddons) {
-            runCatching { cloudSync.pushExtension(uid, ext) }
+        if (user != null && user.isEmailVerified && settings.cloudSyncEnabled && settings.syncAddons) {
+            runCatching { cloudSync.pushExtension(user.uid, ext) }
         }
     }
 
@@ -158,10 +158,10 @@ class NoirRepository(
 
     suspend fun deleteExtension(extId: String) {
         db.extensionDao().deleteById(extId)
-        val uid = auth.currentUser?.uid
+        val user = auth.currentUser
         val settings = prefs.settingsFlow.first()
-        if (uid != null && settings.cloudSyncEnabled && settings.syncAddons) {
-            runCatching { cloudSync.deleteExtension(uid, extId) }
+        if (user != null && user.isEmailVerified && settings.cloudSyncEnabled && settings.syncAddons) {
+            runCatching { cloudSync.deleteExtension(user.uid, extId) }
         }
     }
 
@@ -185,7 +185,8 @@ class NoirRepository(
 
     suspend fun toggleLibraryBucket(profileId: String, bucket: String, item: MediaItem, add: Boolean) {
         val key = "$profileId:$bucket:${item.id}"
-        val uid = auth.currentUser?.uid
+        val user = auth.currentUser
+        val canSync = user != null && user.isEmailVerified
         val settings = prefs.settingsFlow.first()
         if (add) {
             db.libraryDao().upsert(
@@ -207,13 +208,13 @@ class NoirRepository(
             )
             val syncAllowed = (bucket == "favorites" && settings.syncFavorites) ||
                 (bucket == "watchlist" && settings.syncWatchlist)
-            if (uid != null && settings.cloudSyncEnabled && syncAllowed) {
-                runCatching { cloudSync.pushLibraryItem(uid, profileId, bucket, item) }
+            if (canSync && settings.cloudSyncEnabled && syncAllowed) {
+                runCatching { cloudSync.pushLibraryItem(user!!.uid, profileId, bucket, item) }
             }
         } else {
             db.libraryDao().deleteByKey(key)
-            if (uid != null && settings.cloudSyncEnabled) {
-                runCatching { cloudSync.deleteLibraryItem(uid, profileId, bucket, item.id) }
+            if (canSync && settings.cloudSyncEnabled) {
+                runCatching { cloudSync.deleteLibraryItem(user!!.uid, profileId, bucket, item.id) }
             }
         }
     }
@@ -229,19 +230,23 @@ class NoirRepository(
         )
         db.watchProgressDao().upsert(normalized.toEntity(profileId))
         if (pushCloud) {
-            val uid = auth.currentUser?.uid
+            val user = auth.currentUser
             val settings = prefs.settingsFlow.first()
-            if (uid != null && settings.cloudSyncEnabled && (settings.syncContinueWatching || settings.syncWatchHistory)) {
-                runCatching { cloudSync.pushWatchProgress(uid, profileId, normalized) }
+            if (user != null && user.isEmailVerified && settings.cloudSyncEnabled && (settings.syncContinueWatching || settings.syncWatchHistory)) {
+                runCatching { cloudSync.pushWatchProgress(user.uid, profileId, normalized) }
             }
         }
     }
 
     suspend fun removeContinueWatching(profileId: String, mediaId: String) {
+        val existing = db.watchProgressDao().getAll(profileId).find { it.mediaId == mediaId }
         db.watchProgressDao().deleteByKey("$profileId:$mediaId")
-        val uid = auth.currentUser?.uid
-        if (uid != null) {
-            runCatching { cloudSync.deleteLibraryItem(uid, profileId, "continueWatching", mediaId) }
+        val user = auth.currentUser
+        if (user != null && user.isEmailVerified) {
+            val epSuffix = if (existing?.season != null && existing.episode != null) {
+                "_s${existing.season}e${existing.episode}"
+            } else ""
+            runCatching { cloudSync.deleteLibraryItem(user.uid, profileId, "continueWatching", "$mediaId$epSuffix") }
         }
     }
 
@@ -256,10 +261,10 @@ class NoirRepository(
                 timestampEpochMs = System.currentTimeMillis()
             )
         )
-        val uid = auth.currentUser?.uid
+        val user = auth.currentUser
         val settings = prefs.settingsFlow.first()
-        if (uid != null && settings.cloudSyncEnabled && settings.syncSearchHistory) {
-            runCatching { cloudSync.pushSearchQuery(uid, profileId, clean) }
+        if (user != null && user.isEmailVerified && settings.cloudSyncEnabled && settings.syncSearchHistory) {
+            runCatching { cloudSync.pushSearchQuery(user.uid, profileId, clean) }
         }
     }
 
@@ -280,10 +285,10 @@ class NoirRepository(
                 updatedAtEpochMs = System.currentTimeMillis()
             )
         )
-        val uid = auth.currentUser?.uid
+        val user = auth.currentUser
         val settings = prefs.settingsFlow.first()
-        if (uid != null && settings.cloudSyncEnabled && settings.syncAudioMappings) {
-            runCatching { cloudSync.pushAudioMapping(uid, profileId, config) }
+        if (user != null && user.isEmailVerified && settings.cloudSyncEnabled && settings.syncAudioMappings) {
+            runCatching { cloudSync.pushAudioMapping(user.uid, profileId, config) }
         }
     }
 

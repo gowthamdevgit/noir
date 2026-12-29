@@ -19,6 +19,7 @@ class CloudSyncWorker(
     override suspend fun doWork(): Result {
         val auth = AuthManager(applicationContext)
         val user = auth.currentUser ?: return Result.success()
+        if (!user.isEmailVerified) return Result.success()
         val sync = CloudSyncService(applicationContext)
         if (!sync.isConfigured) return Result.success()
 
@@ -31,6 +32,7 @@ class CloudSyncWorker(
         val deviceId = prefs.getOrCreateDeviceId()
 
         return runCatching {
+            sync.ensureUserAndDefaultProfile(user)
             sync.registerDevice(user.uid, deviceId)
             if (settings.syncContinueWatching) {
                 val localProgress = db.watchProgressDao().getAll(profileId).take(15)

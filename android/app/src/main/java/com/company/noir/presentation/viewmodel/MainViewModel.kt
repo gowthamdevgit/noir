@@ -199,15 +199,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             currentUser.collect { user ->
                 repository.cloudSync.clearListeners()
                 if (user != null && repository.cloudSync.isConfigured) {
-                    val deviceId = repository.prefs.getOrCreateDeviceId()
-                    runCatching {
-                        repository.cloudSync.upsertUserRoot(user.uid, user.email, user.displayName)
-                        repository.cloudSync.registerDevice(user.uid, deviceId)
-                        _devices.value = repository.cloudSync.fetchDevices(user.uid)
-                        val remoteProfiles = repository.cloudSync.fetchProfiles(user.uid)
-                        if (remoteProfiles.isNotEmpty()) {
-                            repository.prefs.saveProfiles(remoteProfiles)
+                    if (user.isEmailVerified) {
+                        val deviceId = repository.prefs.getOrCreateDeviceId()
+                        runCatching {
+                            val defaultProf = profiles.value.firstOrNull() ?: UserProfile()
+                            repository.cloudSync.ensureUserAndDefaultProfile(user, defaultProf)
+                            repository.cloudSync.registerDevice(user.uid, deviceId)
+                            _devices.value = repository.cloudSync.fetchDevices(user.uid)
+                            val remoteProfiles = repository.cloudSync.fetchProfiles(user.uid)
+                            if (remoteProfiles.isNotEmpty()) {
+                                repository.prefs.saveProfiles(remoteProfiles)
+                            }
+                            _syncStatus.update { it.copy(state = "synced", lastError = null) }
+                        }.onFailure { err ->
+                            _syncStatus.update { it.copy(state = "error", lastError = err.message) }
                         }
+                    } else {
+                        _syncStatus.update { it.copy(state = "unverified", lastError = "Verify email to enable cloud sync") }
                     }
                     repository.cloudSync.listenContinueWatching(user.uid, activeProfileId.value) { remoteList ->
                         viewModelScope.launch {
@@ -216,6 +224,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             }
                         }
                     }
+                } else {
+                    _devices.value = emptyList()
+                    _syncStatus.update { it.copy(state = "idle", lastError = null) }
                 }
             }
         }
@@ -635,9 +646,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
         viewModelScope.launch {
             val updated = repository.prefs.updateSettings(transform)
-            val uid = currentUser.value?.uid
-            if (uid != null && updated.cloudSyncEnabled && updated.syncSettings) {
-                runCatching { repository.cloudSync.pushSettings(uid, activeProfileId.value, updated) }
+            val user = currentUser.value
+            if (user != null && user.isEmailVerified && updated.cloudSyncEnabled && updated.syncSettings) {
+                runCatching { repository.cloudSync.pushSettings(user.uid, activeProfileId.value, updated) }
             }
         }
     }
@@ -676,8 +687,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
             val updated = profiles.value + p
             repository.prefs.saveProfiles(updated)
-            currentUser.value?.uid?.let { uid ->
-                runCatching { repository.cloudSync.upsertProfile(uid, p) }
+            currentUser.value?.takeIf { it.isEmailVerified }?.let { user ->
+                runCatching {
+                    repository.cloudSync.ensureUserAndDefaultProfile(user, updated.first())
+                    repository.cloudSync.upsertProfile(user.uid, p)
+                }
             }
             showMessage("Profile created")
         }
@@ -737,6 +751,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun resendEmailVerification() {
+        viewModelScope.launch {
+            repository.auth.sendEmailVerification()
+                .onSuccess { showMessage("Verification email sent") }
+                .onFailure { showMessage(it.message ?: "Could not send verification email") }
+        }
+    }
+
+    fun refreshEmailVerification() {
+        viewModelScope.launch {
+            val refreshed = repository.auth.reloadCurrentUser()
+            if (refreshed?.isEmailVerified == true) {
+                val deviceId = repository.prefs.getOrCreateDeviceId()
+                runCatching {
+                    repository.cloudSync.ensureUserAndDefaultProfile(refreshed, profiles.value.firstOrNull() ?: UserProfile())
+                    repository.cloudSync.registerDevice(refreshed.uid, deviceId)
+                    _devices.value = repository.cloudSync.fetchDevices(refreshed.uid)
+                }
+                _syncStatus.update { it.copy(state = "synced", lastError = null) }
+                showMessage("Email verified! Cloud sync enabled.")
+            } else {
+                showMessage("Email is still awaiting verification.")
+            }
+        }
+    }
+
     fun signOut() {
         repository.auth.signOut()
         repository.cloudSync.clearListeners()
@@ -745,8 +785,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteAccount(onDone: () -> Unit) {
         viewModelScope.launch {
-            val uid = currentUser.value?.uid ?: return@launch
-            repository.cloudSync.deleteAllUserData(uid)
+            val user = currentUser.value ?: return@launch
+            if (user.isEmailVerified) {
+                repository.cloudSync.deleteAllUserData(user.uid)
+            }
             repository.auth.deleteAccount()
                 .onSuccess {
                     showMessage("Account deleted")
@@ -757,16 +799,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun triggerManualCloudSync() {
-        val uid = currentUser.value?.uid
-        if (uid == null) {
+        val user = currentUser.value
+        if (user == null) {
             showMessage("Sign in to enable cloud sync")
+            return
+        }
+        if (!user.isEmailVerified) {
+            showMessage("Verify your email address to enable cloud sync")
             return
         }
         viewModelScope.launch {
             _syncStatus.update { it.copy(state = "syncing", lastError = null) }
             runCatching {
+                val uid = user.uid
                 val deviceId = repository.prefs.getOrCreateDeviceId()
+                repository.cloudSync.ensureUserAndDefaultProfile(user, profiles.value.firstOrNull() ?: UserProfile())
                 repository.cloudSync.registerDevice(uid, deviceId)
+                repository.cloudSync.pushSettings(uid, activeProfileId.value, settings.value)
                 watchHistory.value.take(20).forEach {
                     repository.cloudSync.pushWatchProgress(uid, activeProfileId.value, it)
                 }
@@ -775,6 +824,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 favorites.value.take(30).forEach {
                     repository.cloudSync.pushLibraryItem(uid, activeProfileId.value, "favorites", it)
+                }
+                extensions.value.take(40).forEach {
+                    repository.cloudSync.pushExtension(uid, it)
                 }
                 val now = System.currentTimeMillis()
                 repository.prefs.setLastCloudSync(now)
@@ -789,18 +841,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun createCloudBackup() {
-        val uid = currentUser.value?.uid ?: run {
+        val user = currentUser.value ?: run {
             showMessage("Sign in to create a cloud backup")
             return
         }
+        if (!user.isEmailVerified) {
+            showMessage("Verify your email address before creating a cloud backup")
+            return
+        }
         viewModelScope.launch {
-            val entries = watchlist.value.map {
-                mapOf("bucket" to "watchlist", "mediaId" to it.id, "title" to it.title, "type" to it.type.name)
-            } + favorites.value.map {
-                mapOf("bucket" to "favorites", "mediaId" to it.id, "title" to it.title, "type" to it.type.name)
+            runCatching {
+                repository.cloudSync.ensureUserAndDefaultProfile(user, profiles.value.firstOrNull() ?: UserProfile())
+                val entries = watchlist.value.map {
+                    mapOf("bucket" to "watchlist", "mediaId" to it.id, "title" to it.title, "type" to it.type.name)
+                } + favorites.value.map {
+                    mapOf("bucket" to "favorites", "mediaId" to it.id, "title" to it.title, "type" to it.type.name)
+                }
+                val id = repository.cloudSync.createChunkedBackup(user.uid, "Manual Backup", entries)
+                showMessage(if (id != null) "Backup saved ($id)" else "Backup skipped: Firebase not configured")
+            }.onFailure { err ->
+                showMessage("Backup failed: ${err.message}")
             }
-            val id = repository.cloudSync.createChunkedBackup(uid, "Manual Backup", entries)
-            showMessage(if (id != null) "Backup saved ($id)" else "Backup skipped: Firebase not configured")
         }
     }
 

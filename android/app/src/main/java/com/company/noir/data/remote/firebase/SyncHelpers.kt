@@ -1,9 +1,13 @@
 package com.company.noir.data.remote.firebase
 
+import com.company.noir.data.model.AspectRatioMode
 import com.company.noir.data.model.ExtensionItem
+import com.company.noir.data.model.ExtensionKind
+import com.company.noir.data.model.MediaType
 import com.company.noir.data.model.WatchProgress
 import java.security.MessageDigest
 import java.util.Locale
+import kotlin.math.abs
 
 data class FirestoreUsageEstimate(
     val dailyReads: Int,
@@ -14,17 +18,104 @@ data class FirestoreUsageEstimate(
 
 object SyncHelpers {
 
-    fun sanitizeDocId(raw: String): String {
+    private val VALID_ID_REGEX = Regex("^[a-zA-Z0-9_-]+$")
+
+    /**
+     * Produces a Firestore-safe document ID matching ^[a-zA-Z0-9_\-]+$ (1..128 chars).
+     */
+    fun sanitizeDocId(raw: String, fallbackPrefix: String = "doc"): String {
         val cleaned = raw.trim()
-            .replace(Regex("""[/\\#?\[\]]+"""), "_")
-            .replace(Regex("""\s+"""), "_")
+            .replace(Regex("""[^a-zA-Z0-9_-]+"""), "_")
+            .replace(Regex("""^_+|_+$"""), "")
             .take(120)
-        return cleaned.ifBlank { "doc_${raw.hashCode()}" }
+        if (cleaned.isNotBlank() && VALID_ID_REGEX.matches(cleaned)) {
+            return cleaned
+        }
+        val hash = abs(raw.hashCode()).toString(16)
+        return "${fallbackPrefix}_$hash".take(128)
+    }
+
+    fun sanitizeHttpUrlOrEmpty(raw: String?, maxLen: Int = 600): String {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.length < 8 || trimmed.length > maxLen) return ""
+        return if (trimmed.startsWith("https://", ignoreCase = true) ||
+            trimmed.startsWith("http://", ignoreCase = true)
+        ) trimmed else ""
+    }
+
+    fun mediaTypeToWire(type: MediaType): String = when (type) {
+        MediaType.MOVIE -> "movie"
+        MediaType.SERIES -> "series"
+        MediaType.ANIME -> "anime"
+        MediaType.LIVE -> "tv"
+        MediaType.DOCUMENTARY -> "movie"
+    }
+
+    fun mediaTypeFromWire(raw: String?): MediaType = when (raw?.trim()?.lowercase(Locale.US)) {
+        "series", "tv_show", "show" -> MediaType.SERIES
+        "anime" -> MediaType.ANIME
+        "tv", "live", "livetv", "live_tv", "channel", "sports" -> MediaType.LIVE
+        else -> MediaType.MOVIE
+    }
+
+    fun extensionKindToCloudType(kind: ExtensionKind): String = when (kind) {
+        ExtensionKind.STREMIO -> "STREMIO"
+        ExtensionKind.NUVIO -> "NUVIO_REPO"
+        ExtensionKind.M3U -> "M3U"
+        ExtensionKind.CLOUDSTREAM_UNSUPPORTED -> "CUSTOM"
+    }
+
+    fun languageToCode(raw: String?): String {
+        val clean = raw?.trim().orEmpty()
+        if (clean.isBlank()) return "en"
+        return when (clean.lowercase(Locale.US)) {
+            "tamil", "ta" -> "ta"
+            "english", "en" -> "en"
+            "hindi", "hi" -> "hi"
+            "telugu", "te" -> "te"
+            "malayalam", "ml" -> "ml"
+            "kannada", "kn" -> "kn"
+            "japanese", "ja" -> "ja"
+            "korean", "ko" -> "ko"
+            "spanish", "es" -> "es"
+            "french", "fr" -> "fr"
+            else -> clean.take(12)
+        }
+    }
+
+    fun languageCodeToLabel(raw: String?): String {
+        val clean = raw?.trim().orEmpty()
+        if (clean.isBlank()) return "Tamil"
+        return when (clean.lowercase(Locale.US)) {
+            "ta" -> "Tamil"
+            "en" -> "English"
+            "hi" -> "Hindi"
+            "te" -> "Telugu"
+            "ml" -> "Malayalam"
+            "kn" -> "Kannada"
+            "ja" -> "Japanese"
+            "ko" -> "Korean"
+            "es" -> "Spanish"
+            "fr" -> "French"
+            else -> clean
+        }
+    }
+
+    fun aspectRatioToWire(mode: AspectRatioMode): String = when (mode) {
+        AspectRatioMode.FILL -> "Fill"
+        AspectRatioMode.ZOOM -> "Zoom"
+        else -> "Fit"
+    }
+
+    fun validHexOrFallback(hex: String?, fallback: String = "#FF334B"): String {
+        val clean = hex?.trim().orEmpty()
+        return if (Regex("^#[0-9a-fA-F]{6}$").matches(clean)) clean else fallback
     }
 
     fun computeProgressPercentage(positionMs: Long, durationMs: Long): Double {
         if (durationMs <= 0L || positionMs <= 0L) return 0.0
-        return ((positionMs.toDouble() / durationMs.toDouble()) * 100.0).coerceIn(0.0, 100.0)
+        val pct = (positionMs.toDouble() / durationMs.toDouble()) * 100.0
+        return (Math.round(pct * 10.0) / 10.0).coerceIn(0.0, 100.0)
     }
 
     fun isCompleted(positionMs: Long, durationMs: Long): Boolean {
@@ -62,7 +153,7 @@ object SyncHelpers {
      */
     fun stripSensitiveStreamFields(map: Map<String, Any?>): Map<String, Any?> {
         val forbidden = setOf(
-            "url", "streamurl", "directurl", "externalurl", "infohash", "magnet",
+            "url", "streamurl", "directurl", "externalurl", "signedurl", "infohash", "magnet",
             "headers", "proxyheaders", "token", "accesstoken", "apikey", "password",
             "authorization", "cookie", "secret"
         )

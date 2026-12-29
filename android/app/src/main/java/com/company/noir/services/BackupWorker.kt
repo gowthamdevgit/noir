@@ -17,6 +17,7 @@ class BackupWorker(
     override suspend fun doWork(): Result {
         val auth = AuthManager(applicationContext)
         val user = auth.currentUser ?: return Result.success()
+        if (!user.isEmailVerified) return Result.success()
         val sync = CloudSyncService(applicationContext)
         if (!sync.isConfigured) return Result.success()
 
@@ -25,6 +26,7 @@ class BackupWorker(
         val profileId = prefs.activeProfileIdFlow.first()
 
         return runCatching {
+            sync.ensureUserAndDefaultProfile(user)
             val watchlist = db.libraryDao().getBucket(profileId, "watchlist").map {
                 mapOf(
                     "bucket" to "watchlist",

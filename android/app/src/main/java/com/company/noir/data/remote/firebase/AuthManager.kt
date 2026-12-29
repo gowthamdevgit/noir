@@ -4,8 +4,10 @@ import android.content.Context
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
+import androidx.credentials.exceptions.NoCredentialException
 import com.company.noir.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
@@ -74,7 +76,7 @@ class AuthManager(private val context: Context) {
 
     suspend fun signInWithGoogle(activityContext: Context): AuthResult {
         val instance = auth ?: return AuthResult.Error("Firebase is not configured yet.")
-        val webClientId = context.getString(R.string.default_web_client_id)
+        val webClientId = context.getString(R.string.default_web_client_id).trim()
         if (webClientId.isBlank() || webClientId.startsWith("REPLACE_")) {
             return AuthResult.Error(
                 "Google Sign-In requires SHA-1/SHA-256 registration in Firebase Console and default_web_client_id in strings.xml."
@@ -82,15 +84,24 @@ class AuthManager(private val context: Context) {
         }
         return runCatching {
             val credentialManager = CredentialManager.create(activityContext)
-            val googleIdOption = GetGoogleIdOption.Builder()
-                .setFilterByAuthorizedAccounts(false)
-                .setServerClientId(webClientId)
-                .setAutoSelectEnabled(false)
-                .build()
-            val request = GetCredentialRequest.Builder()
-                .addCredentialOption(googleIdOption)
-                .build()
-            val response = credentialManager.getCredential(activityContext, request)
+            val response = try {
+                val googleIdOption = GetGoogleIdOption.Builder()
+                    .setFilterByAuthorizedAccounts(false)
+                    .setServerClientId(webClientId)
+                    .setAutoSelectEnabled(false)
+                    .build()
+                val request = GetCredentialRequest.Builder()
+                    .addCredentialOption(googleIdOption)
+                    .build()
+                credentialManager.getCredential(activityContext, request)
+            } catch (_: NoCredentialException) {
+                // Fall back to explicit Sign in with Google flow if no cached Google ID credential is offered
+                val signInOption = GetSignInWithGoogleOption.Builder(webClientId).build()
+                val fallbackRequest = GetCredentialRequest.Builder()
+                    .addCredentialOption(signInOption)
+                    .build()
+                credentialManager.getCredential(activityContext, fallbackRequest)
+            }
             val credential = response.credential
             if (credential is CustomCredential &&
                 credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
@@ -124,6 +135,14 @@ class AuthManager(private val context: Context) {
         }
     }
 
+    suspend fun reloadCurrentUser(): FirebaseUser? {
+        val user = currentUser ?: return null
+        return runCatching {
+            user.reload().await()
+            auth?.currentUser
+        }.getOrNull()
+    }
+
     suspend fun updateDisplayName(name: String): Result<Unit> {
         val user = currentUser ?: return Result.failure(IllegalStateException("Not signed in"))
         return runCatching {
@@ -154,12 +173,16 @@ class AuthManager(private val context: Context) {
                 msg.contains("invalid password", true) -> "Incorrect email or password."
             msg.contains("email address is already in use", true) -> "An account with this email already exists."
             msg.contains("badly formatted", true) -> "Please enter a valid email address."
+            msg.contains("OPERATION_NOT_ALLOWED", true) ->
+                "This sign-in provider is not enabled in Firebase Console (Authentication -> Sign-in method)."
             msg.contains("network error", true) -> "Network connection lost. Please try again."
             msg.contains("too many requests", true) -> "Too many attempts. Please wait a moment and try again."
             msg.contains("user-disabled", true) -> "This account has been disabled."
             msg.contains("weak password", true) || msg.contains("at least 6 characters", true) ->
                 "Password must be at least 6 characters."
             msg.contains("canceled", true) || msg.contains("cancelled", true) -> "Sign-in was canceled."
+            msg.contains("10:") || msg.contains("DEVELOPER_ERROR", true) ->
+                "Google Sign-In configuration error (10). Verify SHA-1/SHA-256 and Web Client ID in Firebase Console."
             else -> msg.ifBlank { "Authentication failed. Please try again." }
         }
     }

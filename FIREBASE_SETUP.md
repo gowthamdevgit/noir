@@ -2,19 +2,20 @@
 
 > **Important**: No credentials or private keys are fabricated or hardcoded. Paid billing is **not** enabled automatically.
 
-## 1. Current Web App Provisioning Status
-- **Firebase Project ID**: `forward-signer-zdrm3`
-- **Firestore Database ID**: `ai-studio-noir-4251d860-0ecc-441c-8cb5-5a31fdaee99a`
-- **Config File**: `/firebase-applet-config.json` (auto-managed by AI Studio — do not commit private Admin SDK keys).
-- **Security Rules**: Deployed from `/firestore.rules`.
-- **Google Sign-In**: Enabled automatically for the web preview domain.
+## 1. Current Web & Android Project Status
+- **Firebase Project ID**: `noir-614f2`
+- **Firestore Database ID**: `(default)`
+- **Web Config File**: `/firebase-applet-config.json`
+- **Android Config File**: `/android/app/google-services.json` (git-ignored)
+- **Security Rules**: Deploy from `/firestore.rules` (`firebase deploy --only firestore:rules,firestore:indexes --project noir-614f2`).
+- **Google Sign-In**: Enabled in Firebase Console (`noir-614f2`) with Web Client ID shared across Web and Android (`default_web_client_id` in `strings.xml`).
 
 ---
 
 ## 2. Optional Console Toggles (Web & Shared Project)
 
 ### Enable Email/Password Sign-In
-1. Open [Firebase Console](https://console.firebase.google.com/project/forward-signer-zdrm3/authentication/providers).
+1. Open [Firebase Console](https://console.firebase.google.com/project/noir-614f2/authentication/providers).
 2. Go to **Authentication → Sign-in method**.
 3. Click **Email/Password**, toggle **Enable**, and click **Save**.
 4. Users who register via Email/Password must verify their email before cloud writes succeed (`request.auth.token.email_verified == true` is enforced by `firestore.rules`).
@@ -46,9 +47,9 @@ Admins are validated strictly by document existence at `/admins/{uid}` (never cl
 
 ---
 
-## 3. Android Project Setup (`D:\NOIR` Kotlin / Jetpack Compose)
+## 3. Android Project Setup (`D:\noir\android` Kotlin / Jetpack Compose)
 
-To connect the native Android app to the **same** Firebase project (`forward-signer-zdrm3`):
+To connect the native Android app to the **same** Firebase project (`noir-614f2`):
 
 1. **Register Android App**:
    - Firebase Console → **Project settings → Add app → Android**.
